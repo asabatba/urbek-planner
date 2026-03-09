@@ -1,43 +1,66 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Btn, Lab, NI, Panel, Row } from "./components.jsx";
-import DEFAULT_DEFS from "./defs.js";
-import { getFp, isActive, runOptimizer } from "./engine.js";
+import { Btn, Lab, NI, Panel, Row } from "./components";
+import DEFAULT_DEFS from "./defs";
+import { getFp, isActive, runOptimizer } from "./engine";
 import {
 	computeStats,
 	getAllRes,
 	getBuildingCounts,
 	makeColorMap,
-} from "./view-model.js";
+} from "./view-model";
+import type { BuildingDefs, Grid, HoveredCell, Stats } from "./types";
 
 const FONT = "'JetBrains Mono', 'Fira Code', 'Source Code Pro', monospace";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null;
+}
+
+function sanitizeDefsValue(value: unknown): BuildingDefs | null {
+	if (!isRecord(value)) return null;
+	const sanitized: BuildingDefs = {};
+	for (const [key, defValue] of Object.entries(value)) {
+		if (!isRecord(defValue)) return null;
+		const nextDef = { ...defValue } as BuildingDefs[string];
+		if (isRecord(nextDef.constraints)) {
+			const constraints = { ...nextDef.constraints };
+			delete constraints.buildable_in;
+			nextDef.constraints = constraints;
+		}
+		sanitized[key] = nextDef;
+	}
+	return sanitized;
+}
 
 export default function UrbekOptimizer() {
 	const [width, setWidth] = useState(24);
 	const [height, setHeight] = useState(24);
-	const [grid, setGrid] = useState(null);
-	const [stats, setStats] = useState(null);
+	const [grid, setGrid] = useState<Grid | null>(null);
+	const [stats, setStats] = useState<Stats | null>(null);
 	const [running, setRunning] = useState(false);
-	const [logLines, setLogLines] = useState([]);
-	const [hovered, setHovered] = useState(null);
+	const [logLines, setLogLines] = useState<string[]>([]);
+	const [hovered, setHovered] = useState<HoveredCell | null>(null);
 	const [defsText, setDefsText] = useState("");
 	const [showEditor, setShowEditor] = useState(false);
-	const [error, setError] = useState(null);
-	const [elapsed, setElapsed] = useState(null);
+	const [error, setError] = useState<string | null>(null);
+	const [elapsed, setElapsed] = useState<number | null>(null);
 	const [showInactive, setShowInactive] = useState(false);
-	const logRef = useRef(null);
+	const logRef = useRef<HTMLDivElement | null>(null);
 
-	const defs = useMemo(() => {
+	const defs = useMemo<BuildingDefs>(() => {
 		if (!defsText.trim()) return DEFAULT_DEFS;
 		try {
-			const parsed = JSON.parse(defsText);
-			setError(null);
-			const raw = parsed.buildings || parsed;
-			for (const def of Object.values(raw)) {
-				if (def.constraints) delete def.constraints.buildable_in;
+			const parsed: unknown = JSON.parse(defsText);
+			const raw =
+				isRecord(parsed) && "buildings" in parsed ? parsed.buildings : parsed;
+			const sanitized = sanitizeDefsValue(raw);
+			if (!sanitized) {
+				throw new Error("JSON must be an object of building definitions.");
 			}
-			return raw;
+			setError(null);
+			return sanitized;
 		} catch (e) {
-			setError(e.message);
+			setError(e instanceof Error ? e.message : "Unknown parse error");
 			return DEFAULT_DEFS;
 		}
 	}, [defsText]);
@@ -73,11 +96,11 @@ export default function UrbekOptimizer() {
 			)
 		: 20;
 
-	const inactiveSet = useMemo(() => {
+	const inactiveSet = useMemo<Set<number>>(() => {
 		if (!grid || !showInactive) return new Set();
-		const s = new Set();
-		const seen = new Set();
-		for (let r = 0; r < grid.length; r++)
+		const s = new Set<number>();
+		const seen = new Set<number>();
+		for (let r = 0; r < grid.length; r++) {
 			for (let c = 0; c < grid[0].length; c++) {
 				const cell = grid[r][c];
 				if (!cell || cell.type === "road") continue;
@@ -86,19 +109,23 @@ export default function UrbekOptimizer() {
 				seen.add(key);
 				if (!isActive(grid, defs, cell.type, cell.anchor[0], cell.anchor[1])) {
 					const { w, h } = getFp(defs, cell.type);
-					for (let dr = 0; dr < h; dr++)
-						for (let dc = 0; dc < w; dc++)
+					for (let dr = 0; dr < h; dr++) {
+						for (let dc = 0; dc < w; dc++) {
 							s.add((cell.anchor[0] + dr) * 10000 + cell.anchor[1] + dc);
+						}
+					}
 				}
 			}
+		}
 		return s;
 	}, [grid, defs, showInactive]);
 
 	const usableTiles = grid
 		? (() => {
 				let t = 0;
-				for (const row of grid)
+				for (const row of grid) {
 					for (const c of row) if (c && c.type !== "road") t++;
+				}
 				return t;
 			})()
 		: 0;
@@ -288,9 +315,7 @@ export default function UrbekOptimizer() {
 						>
 							({hovered.r},{hovered.c}){" "}
 							{hovered.type ? (
-								<span
-									style={{ color: colorMap[hovered.type], fontWeight: 700 }}
-								>
+								<span style={{ color: colorMap[hovered.type], fontWeight: 700 }}>
 									{hovered.type.replace(/_/g, " ")}
 									{hovered.type !== "road" &&
 										grid &&
@@ -298,8 +323,8 @@ export default function UrbekOptimizer() {
 											grid,
 											defs,
 											hovered.type,
-											hovered.anchor?.[0] ?? hovered.r,
-											hovered.anchor?.[1] ?? hovered.c,
+											hovered.anchor[0],
+											hovered.anchor[1],
 										)
 											? " ✓"
 											: " ✗")}
@@ -496,7 +521,7 @@ export default function UrbekOptimizer() {
 										style={{
 											color: l.includes("✓")
 												? "#22c55e"
-												: l.includes("→")
+												: l.includes("->")
 													? "#e8e0d4"
 													: "#6b7280",
 										}}

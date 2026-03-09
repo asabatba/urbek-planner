@@ -1,4 +1,6 @@
-const DEFAULT_DEFS = {
+import type { BuildingDefs } from "./types";
+
+const DEFAULT_DEFS: BuildingDefs = {
 	farm: {
 		production: { food: 22 },
 		consumption: { work: 5 },

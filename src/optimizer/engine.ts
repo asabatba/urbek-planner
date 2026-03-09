@@ -1,31 +1,59 @@
-function buildingScore(def) {
+import type {
+	BuildingDef,
+	BuildingDefs,
+	Footprint,
+	Grid,
+	GridCell,
+	OptimizerResult,
+} from "./types";
+
+function buildingScore(def: BuildingDef): number {
 	let s = 0;
-	if (def.production) for (const v of Object.values(def.production)) s += v;
+	if (def.production) {
+		for (const v of Object.values(def.production)) s += v;
+	}
 	return s;
 }
 
-export const getFp = (defs, t) => {
+export const getFp = (defs: BuildingDefs, t: string): Footprint => {
 	const b = defs[t];
 	return b
 		? { w: b.footprint?.w || 1, h: b.footprint?.h || 1 }
 		: { w: 1, h: 1 };
 };
 
-function makeGrid(W, H) {
-	return Array.from({ length: H }, () => Array(W).fill(null));
+function makeGrid(width: number, height: number): Grid {
+	return Array.from({ length: height }, () => Array<GridCell | null>(width).fill(null));
 }
 
-function placeBuilding(grid, defs, type, r, c) {
+function placeBuilding(
+	grid: Grid,
+	defs: BuildingDefs,
+	type: string,
+	r: number,
+	c: number,
+): void {
 	const { w, h } = getFp(defs, type);
-	for (let dr = 0; dr < h; dr++)
-		for (let dc = 0; dc < w; dc++)
+	for (let dr = 0; dr < h; dr++) {
+		for (let dc = 0; dc < w; dc++) {
 			grid[r + dr][c + dc] = { type, anchor: [r, c] };
+		}
+	}
 }
 
-function countInRadius(grid, targetType, r, c, bw, bh, radius, selfAnchor) {
-	const H = grid.length,
-		W = grid[0].length;
-	const seen = new Set();
+function countInRadius(
+	grid: Grid,
+	targetType: string,
+	r: number,
+	c: number,
+	bw: number,
+	bh: number,
+	radius: number,
+	selfAnchor?: [number, number],
+): number {
+	const H = grid.length;
+	const W = grid[0].length;
+	const seen = new Set<number>();
 	let count = 0;
 	for (
 		let nr = Math.max(0, r - radius);
@@ -50,31 +78,47 @@ function countInRadius(grid, targetType, r, c, bw, bh, radius, selfAnchor) {
 				continue;
 			}
 			let minD = Infinity;
-			for (let br = r; br < r + bh; br++)
-				for (let bc = c; bc < c + bw; bc++)
+			for (let br = r; br < r + bh; br++) {
+				for (let bc = c; bc < c + bw; bc++) {
 					minD = Math.min(minD, Math.max(Math.abs(nr - br), Math.abs(nc - bc)));
+				}
+			}
 			if (minD <= radius) count++;
 		}
 	}
 	return count;
 }
 
-function nearestRoadDist(grid, r, c, bw, bh) {
-	const H = grid.length,
-		W = grid[0].length;
+function nearestRoadDist(
+	grid: Grid,
+	r: number,
+	c: number,
+	bw: number,
+	bh: number,
+): number {
+	const H = grid.length;
+	const W = grid[0].length;
 	let best = Infinity;
-	for (let nr = 0; nr < H; nr++)
+	for (let nr = 0; nr < H; nr++) {
 		for (let nc = 0; nc < W; nc++) {
-			if (!grid[nr][nc] || grid[nr][nc].type !== "road") continue;
-			for (let br = r; br < r + bh; br++)
-				for (let bc = c; bc < c + bw; bc++)
+			const cell = grid[nr][nc];
+			if (!cell || cell.type !== "road") continue;
+			for (let br = r; br < r + bh; br++) {
+				for (let bc = c; bc < c + bw; bc++) {
 					best = Math.min(best, Math.max(Math.abs(nr - br), Math.abs(nc - bc)));
+				}
+			}
 			if (best <= 1) return best;
 		}
+	}
 	return best;
 }
 
-function checkOp(actual, op, expected) {
+function checkOp(
+	actual: number,
+	op: "=" | "==" | ">=" | "<=" | ">" | "<",
+	expected: number,
+): boolean {
 	switch (op) {
 		case "=":
 		case "==":
@@ -92,7 +136,13 @@ function checkOp(actual, op, expected) {
 	}
 }
 
-export function isActive(grid, defs, type, r, c) {
+export function isActive(
+	grid: Grid,
+	defs: BuildingDefs,
+	type: string,
+	r: number,
+	c: number,
+): boolean {
 	const def = defs[type];
 	if (!def) return false;
 	const { w, h } = getFp(defs, type);
@@ -104,10 +154,7 @@ export function isActive(grid, defs, type, r, c) {
 	if (!def.requirements) return true;
 	for (const req of def.requirements) {
 		if (req.type === "count") {
-			const cnt = countInRadius(grid, req.target, r, c, w, h, req.radius, [
-				r,
-				c,
-			]);
+			const cnt = countInRadius(grid, req.target, r, c, w, h, req.radius, [r, c]);
 			if (!checkOp(cnt, req.operator, req.value)) return false;
 		}
 		if (req.type === "environment") continue;
@@ -115,21 +162,29 @@ export function isActive(grid, defs, type, r, c) {
 	return true;
 }
 
-function getMaxRadius(defs) {
+function getMaxRadius(defs: BuildingDefs): number {
 	let mx = 0;
 	for (const def of Object.values(defs)) {
-		if (def.requirements)
-			for (const r of def.requirements) mx = Math.max(mx, r.radius);
-		if (def.constraints?.road_distance_max)
+		if (def.requirements) {
+			for (const req of def.requirements) mx = Math.max(mx, req.radius);
+		}
+		if (def.constraints?.road_distance_max) {
 			mx = Math.max(mx, def.constraints.road_distance_max);
+		}
 	}
 	return Math.max(mx, 1);
 }
 
-function neighborhoodScore(grid, defs, r, c, radius) {
-	const H = grid.length,
-		W = grid[0].length;
-	const seen = new Set();
+function neighborhoodScore(
+	grid: Grid,
+	defs: BuildingDefs,
+	r: number,
+	c: number,
+	radius: number,
+): number {
+	const H = grid.length;
+	const W = grid[0].length;
+	const seen = new Set<number>();
 	let score = 0;
 	for (
 		let nr = Math.max(0, r - radius);
@@ -158,7 +213,7 @@ function neighborhoodScore(grid, defs, r, c, radius) {
 	return score;
 }
 
-function placeRoads(grid, defs) {
+function placeRoads(grid: Grid, defs: BuildingDefs): void {
 	let minDist = Infinity;
 	for (const def of Object.values(defs)) {
 		if (def.constraints?.road_distance_max != null) {
@@ -166,27 +221,30 @@ function placeRoads(grid, defs) {
 		}
 	}
 	if (minDist === Infinity) return;
-	const H = grid.length,
-		W = grid[0].length;
+	const H = grid.length;
+	const W = grid[0].length;
 	const spacing = 2 * minDist + 1;
-	for (let r = minDist; r < H; r += spacing)
+	for (let r = minDist; r < H; r += spacing) {
 		for (let c = 0; c < W; c++) grid[r][c] = { type: "road", anchor: [r, c] };
+	}
 }
 
-export function runOptimizer(W, H, defs) {
-	const grid = makeGrid(W, H);
+export function runOptimizer(
+	width: number,
+	height: number,
+	defs: BuildingDefs,
+): OptimizerResult {
+	const grid = makeGrid(width, height);
 	const maxR = getMaxRadius(defs);
 	const types = Object.keys(defs);
-	const log = [];
-	const addLog = (m) => log.push(m);
-	const GH = H,
-		GW = W;
+	const log: string[] = [];
+	const addLog = (m: string) => log.push(m);
 
 	const types1x1 = types.filter(
 		(t) => getFp(defs, t).w === 1 && getFp(defs, t).h === 1,
 	);
 	const noReq1x1 = types1x1
-		.filter((t) => !defs[t].requirements || defs[t].requirements.length === 0)
+		.filter((t) => !defs[t].requirements || defs[t].requirements?.length === 0)
 		.sort((a, b) => buildingScore(defs[b]) - buildingScore(defs[a]));
 	const bigTypes = types
 		.filter((t) => getFp(defs, t).w > 1 || getFp(defs, t).h > 1)
@@ -196,20 +254,24 @@ export function runOptimizer(W, H, defs) {
 	placeRoads(grid, defs);
 
 	const bestBase = noReq1x1[0];
-	addLog(
-		`Phase 1: Fill base → ${bestBase} (${buildingScore(defs[bestBase])} prod)`,
-	);
 	if (bestBase) {
-		for (let r = 0; r < GH; r++)
-			for (let c = 0; c < GW; c++)
+		addLog(
+			`Phase 1: Fill base -> ${bestBase} (${buildingScore(defs[bestBase])} prod)`,
+		);
+		for (let r = 0; r < height; r++) {
+			for (let c = 0; c < width; c++) {
 				if (grid[r][c] === null) placeBuilding(grid, defs, bestBase, r, c);
+			}
+		}
+	} else {
+		addLog("Phase 1: No eligible 1x1 base building found");
 	}
 
-	const totalScore = () => {
+	const totalScore = (): number => {
 		let s = 0;
-		const seen = new Set();
-		for (let r = 0; r < GH; r++)
-			for (let c = 0; c < GW; c++) {
+		const seen = new Set<number>();
+		for (let r = 0; r < height; r++) {
+			for (let c = 0; c < width; c++) {
 				const cell = grid[r][c];
 				if (!cell || cell.type === "road") continue;
 				const key = cell.anchor[0] * 10000 + cell.anchor[1];
@@ -219,11 +281,12 @@ export function runOptimizer(W, H, defs) {
 					s += buildingScore(defs[cell.type]);
 				}
 			}
+		}
 		return s;
 	};
 
 	addLog(`  Base score: ${totalScore()}`);
-	addLog("Phase 2: Marginal upgrades (1×1 swaps + 2×2 promotions)");
+	addLog("Phase 2: Marginal upgrades (1x1 swaps + 2x2 promotions)");
 
 	let pass = 0;
 	let improved = true;
@@ -232,8 +295,8 @@ export function runOptimizer(W, H, defs) {
 		improved = false;
 		pass++;
 
-		for (let r = 0; r < GH; r++) {
-			for (let c = 0; c < GW; c++) {
+		for (let r = 0; r < height; r++) {
+			for (let c = 0; c < width; c++) {
 				const cell = grid[r][c];
 				if (!cell || cell.type === "road") continue;
 				if (cell.anchor[0] !== r || cell.anchor[1] !== c) continue;
@@ -243,7 +306,7 @@ export function runOptimizer(W, H, defs) {
 				const oldType = cell.type;
 				const before = neighborhoodScore(grid, defs, r, c, maxR);
 				let bestDelta = 0;
-				let bestType = null;
+				let bestType: string | null = null;
 
 				for (const nt of types1x1) {
 					if (nt === oldType) continue;
@@ -264,10 +327,10 @@ export function runOptimizer(W, H, defs) {
 
 		for (const bType of bigTypes) {
 			const bFp = getFp(defs, bType);
-			for (let r = 0; r <= GH - bFp.h; r++) {
-				for (let c = 0; c <= GW - bFp.w; c++) {
+			for (let r = 0; r <= height - bFp.h; r++) {
+				for (let c = 0; c <= width - bFp.w; c++) {
 					let canReplace = true;
-					const saved = [];
+					const saved: Array<GridCell | null> = [];
 					for (let dr = 0; dr < bFp.h && canReplace; dr++) {
 						for (let dc = 0; dc < bFp.w && canReplace; dc++) {
 							const cell = grid[r + dr][c + dc];
@@ -292,8 +355,9 @@ export function runOptimizer(W, H, defs) {
 					const evalR = maxR + Math.max(bFp.w, bFp.h);
 					const before = neighborhoodScore(grid, defs, r, c, evalR);
 
-					for (let dr = 0; dr < bFp.h; dr++)
+					for (let dr = 0; dr < bFp.h; dr++) {
 						for (let dc = 0; dc < bFp.w; dc++) grid[r + dr][c + dc] = null;
+					}
 					placeBuilding(grid, defs, bType, r, c);
 					const after = neighborhoodScore(grid, defs, r, c, evalR);
 
@@ -301,9 +365,11 @@ export function runOptimizer(W, H, defs) {
 						improved = true;
 					} else {
 						let i = 0;
-						for (let dr = 0; dr < bFp.h; dr++)
-							for (let dc = 0; dc < bFp.w; dc++)
+						for (let dr = 0; dr < bFp.h; dr++) {
+							for (let dc = 0; dc < bFp.w; dc++) {
 								grid[r + dr][c + dc] = saved[i++];
+							}
+						}
 					}
 				}
 			}
@@ -311,7 +377,7 @@ export function runOptimizer(W, H, defs) {
 
 		if (pass % 3 === 0) addLog(`  Pass ${pass}: ${totalScore()}`);
 	}
-	addLog(`  Converged after ${pass} passes → ${totalScore()}`);
+	addLog(`  Converged after ${pass} passes -> ${totalScore()}`);
 
 	addLog("Phase 3: Pairwise swaps");
 	let swapCount = 0;
@@ -320,8 +386,8 @@ export function runOptimizer(W, H, defs) {
 	while (swapImproved && swapRound < 6) {
 		swapImproved = false;
 		swapRound++;
-		for (let r1 = 0; r1 < GH; r1++) {
-			for (let c1 = 0; c1 < GW; c1++) {
+		for (let r1 = 0; r1 < height; r1++) {
+			for (let c1 = 0; c1 < width; c1++) {
 				const a = grid[r1][c1];
 				if (
 					!a ||
@@ -336,12 +402,12 @@ export function runOptimizer(W, H, defs) {
 				const sr = Math.min(maxR, 8);
 				for (
 					let r2 = Math.max(0, r1 - sr);
-					r2 <= Math.min(GH - 1, r1 + sr);
+					r2 <= Math.min(height - 1, r1 + sr);
 					r2++
 				) {
 					for (
 						let c2 = Math.max(0, c1 - sr);
-						c2 <= Math.min(GW - 1, c1 + sr);
+						c2 <= Math.min(width - 1, c1 + sr);
 						c2++
 					) {
 						if (r2 === r1 && c2 <= c1) continue;
@@ -373,12 +439,12 @@ export function runOptimizer(W, H, defs) {
 			}
 		}
 	}
-	addLog(`  ${swapCount} swaps → ${totalScore()}`);
+	addLog(`  ${swapCount} swaps -> ${totalScore()}`);
 
 	addLog("Phase 4: Final cleanup");
 	let fr = 0;
-	for (let r = 0; r < GH; r++) {
-		for (let c = 0; c < GW; c++) {
+	for (let r = 0; r < height; r++) {
+		for (let c = 0; c < width; c++) {
 			const cell = grid[r][c];
 			if (
 				!cell ||
@@ -393,7 +459,7 @@ export function runOptimizer(W, H, defs) {
 			const oldType = cell.type;
 			const before = neighborhoodScore(grid, defs, r, c, maxR);
 			let bestD = 0;
-			let bestT = null;
+			let bestT: string | null = null;
 			for (const nt of types1x1) {
 				if (nt === oldType) continue;
 				grid[r][c] = { type: nt, anchor: [r, c] };
@@ -410,8 +476,8 @@ export function runOptimizer(W, H, defs) {
 			}
 		}
 	}
-	addLog(`  ${fr} final replacements → ${totalScore()}`);
-	addLog("Done ✓");
+	addLog(`  ${fr} final replacements -> ${totalScore()}`);
+	addLog("Done");
 
 	return { grid, log, score: totalScore() };
 }

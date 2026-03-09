@@ -1,4 +1,11 @@
-import { isActive } from "./engine.js";
+import { isActive } from "./engine";
+import type {
+	BuildingCount,
+	BuildingDefs,
+	Grid,
+	ResourceSummary,
+	Stats,
+} from "./types";
 
 const PALETTE = [
 	"#d4a017",
@@ -18,10 +25,10 @@ const PALETTE = [
 	"#3498db",
 ];
 
-export function computeStats(grid, defs) {
-	const H = grid.length,
-		W = grid[0].length;
-	const t = {
+export function computeStats(grid: Grid, defs: BuildingDefs): Stats {
+	const H = grid.length;
+	const W = grid[0].length;
+	const t: Stats = {
 		production: {},
 		consumption: {},
 		storage: {},
@@ -32,8 +39,8 @@ export function computeStats(grid, defs) {
 		tiles: 0,
 		roadTiles: 0,
 	};
-	const seen = new Set();
-	for (let r = 0; r < H; r++)
+	const seen = new Set<number>();
+	for (let r = 0; r < H; r++) {
 		for (let c = 0; c < W; c++) {
 			const cell = grid[r][c];
 			if (!cell) continue;
@@ -49,31 +56,41 @@ export function computeStats(grid, defs) {
 			if (!def) continue;
 			if (isActive(grid, defs, cell.type, cell.anchor[0], cell.anchor[1])) {
 				t.active++;
-				if (def.production)
-					for (const [k, v] of Object.entries(def.production))
+				if (def.production) {
+					for (const [k, v] of Object.entries(def.production)) {
 						t.production[k] = (t.production[k] || 0) + v;
-				if (def.consumption)
-					for (const [k, v] of Object.entries(def.consumption))
+					}
+				}
+				if (def.consumption) {
+					for (const [k, v] of Object.entries(def.consumption)) {
 						t.consumption[k] = (t.consumption[k] || 0) + v;
-				if (def.storage)
-					for (const [k, v] of Object.entries(def.storage))
+					}
+				}
+				if (def.storage) {
+					for (const [k, v] of Object.entries(def.storage)) {
 						t.storage[k] = (t.storage[k] || 0) + v;
+					}
+				}
 				if (def.residents) t.residents += def.residents;
 				if (def.happiness) t.happiness += def.happiness;
 			} else {
 				t.inactive++;
 			}
 		}
+	}
 	return t;
 }
 
-export function getBuildingCounts(grid, defs) {
-	const H = grid.length,
-		W = grid[0].length;
-	const counts = {},
-		actives = {};
-	const seen = new Set();
-	for (let r = 0; r < H; r++)
+export function getBuildingCounts(
+	grid: Grid,
+	defs: BuildingDefs,
+): BuildingCount[] {
+	const H = grid.length;
+	const W = grid[0].length;
+	const counts: Record<string, number> = {};
+	const actives: Record<string, number> = {};
+	const seen = new Set<number>();
+	for (let r = 0; r < H; r++) {
 		for (let c = 0; c < W; c++) {
 			const cell = grid[r][c];
 			if (!cell || cell.type === "road") continue;
@@ -85,14 +102,15 @@ export function getBuildingCounts(grid, defs) {
 				actives[cell.type] = (actives[cell.type] || 0) + 1;
 			}
 		}
+	}
 	return Object.entries(counts)
 		.map(([type, count]) => ({ type, count, active: actives[type] || 0 }))
 		.sort((a, b) => b.count - a.count);
 }
 
-export function makeColorMap(defs) {
-	const map = { road: "#2d3340" };
-	const presets = {
+export function makeColorMap(defs: BuildingDefs): Record<string, string> {
+	const map: Record<string, string> = { road: "#2d3340" };
+	const presets: Record<string, string> = {
 		farm: "#d4a017",
 		farm_house: "#e07b30",
 		tenant_farmer: "#a0522d",
@@ -102,12 +120,13 @@ export function makeColorMap(defs) {
 		fruit_processor: "#8e44ad",
 	};
 	let pi = 0;
-	for (const k of Object.keys(defs))
+	for (const k of Object.keys(defs)) {
 		map[k] = presets[k] || PALETTE[pi++ % PALETTE.length];
+	}
 	return map;
 }
 
-export function getAllRes(s) {
+export function getAllRes(s: Stats): ResourceSummary[] {
 	const keys = new Set([
 		...Object.keys(s.production),
 		...Object.keys(s.consumption),

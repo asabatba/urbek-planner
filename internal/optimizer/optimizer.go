@@ -1205,6 +1205,7 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 
 	refilled := state.fillEmptyPlacements(allTypes)
 	saturated := state.fillPositiveNetPlacements(allTypes)
+	state.stabilizeAll(nil)
 	addLog(fmt.Sprintf("  %d final replacements, %d refills, %d saturations -> %s", finalReplacements, refilled, saturated, formatScore(state.score())))
 	addLog("Done")
 

@@ -299,6 +299,35 @@ func TestRunIncludesFrontendMetadata(t *testing.T) {
 	}
 }
 
+func TestRunNeverReturnsInactiveBuildings(t *testing.T) {
+	dist := 0
+	defs := BuildingDefs{
+		"farm": {
+			Production:  ResourceMap{"food": 20},
+			Constraints: &BuildingConstraints{RoadDistanceMax: &dist},
+		},
+		"farm_house": {
+			Production: ResourceMap{"food": 40},
+			Requirements: []BuildingRequirement{
+				{Type: "count", Target: "farm", Radius: 1, Operator: ">=", Value: 1},
+			},
+		},
+	}
+
+	result, err := Run(3, 2, defs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Stats.Inactive != 0 {
+		t.Fatalf("expected no inactive buildings in final result: %+v", result.Stats)
+	}
+	for _, state := range result.BuildingStates {
+		if !state.Active {
+			t.Fatalf("expected final result to contain only active buildings, found %+v", state)
+		}
+	}
+}
+
 func TestRunParityFixtures(t *testing.T) {
 	defs := loadDefaultDefs(t)
 	cases := []struct {

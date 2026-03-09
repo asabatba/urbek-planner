@@ -4,7 +4,6 @@ import { Btn, Lab, NI, Panel, Row } from "./components";
 import DEFAULT_DEFS from "./defs";
 import type {
 	BuildingDefs,
-	BuildingState,
 	BuildingCount,
 	Grid,
 	HoveredCell,
@@ -40,15 +39,14 @@ export default function UrbekOptimizer() {
 	const [grid, setGrid] = useState<Grid | null>(null);
 	const [stats, setStats] = useState<Stats | null>(null);
 	const [counts, setCounts] = useState<BuildingCount[]>([]);
-	const [buildingStates, setBuildingStates] = useState<BuildingState[]>([]);
 	const [running, setRunning] = useState(false);
 	const [logLines, setLogLines] = useState<string[]>([]);
 	const [hovered, setHovered] = useState<HoveredCell | null>(null);
 	const [defsText, setDefsText] = useState("");
 	const [showEditor, setShowEditor] = useState(false);
+	const [disabledTypes, setDisabledTypes] = useState<string[]>([]);
 	const [error, setError] = useState<string | null>(null);
 	const [elapsed, setElapsed] = useState<number | null>(null);
-	const [showInactive, setShowInactive] = useState(false);
 	const [runStartedAt, setRunStartedAt] = useState<number | null>(null);
 	const logRef = useRef<HTMLDivElement | null>(null);
 
@@ -70,14 +68,20 @@ export default function UrbekOptimizer() {
 		}
 	}, [defsText]);
 
+	useEffect(() => {
+		setDisabledTypes((current) =>
+			current.filter((type) => Object.prototype.hasOwnProperty.call(defs, type)),
+		);
+	}, [defs]);
+
+	const enabledDefs = useMemo<BuildingDefs>(() => {
+		const disabled = new Set(disabledTypes);
+		return Object.fromEntries(
+			Object.entries(defs).filter(([type]) => !disabled.has(type)),
+		);
+	}, [defs, disabledTypes]);
+
 	const colorMap = useMemo(() => makeColorMap(defs), [defs]);
-	const buildingStateMap = useMemo(() => {
-		const map = new Map<number, BuildingState>();
-		for (const state of buildingStates) {
-			map.set(state.anchor[0] * 10000 + state.anchor[1], state);
-		}
-		return map;
-	}, [buildingStates]);
 
 	useEffect(() => {
 		if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
@@ -99,7 +103,14 @@ export default function UrbekOptimizer() {
 		setElapsed(0);
 		setLogLines(["Starting..."]);
 		try {
-			const job = await createOptimizationJob({ width, height, defs });
+			if (Object.keys(enabledDefs).length === 0) {
+				throw new Error("Enable at least one building before optimizing.");
+			}
+			const job = await createOptimizationJob({
+				width,
+				height,
+				defs: enabledDefs,
+			});
 			setLogLines([`Job ${job.jobId.slice(0, 8)} queued...`]);
 			const state = await waitForOptimizationResult(job.jobId);
 			if (state.status === "failed" || !state.result) {
@@ -109,7 +120,6 @@ export default function UrbekOptimizer() {
 			setLogLines(state.result.log);
 			setStats(state.result.stats);
 			setCounts(state.result.counts);
-			setBuildingStates(state.result.buildingStates);
 			setElapsed(performance.now() - startedAt);
 		} catch (e) {
 			setError(e instanceof Error ? e.message : "Unknown optimization error");
@@ -117,7 +127,6 @@ export default function UrbekOptimizer() {
 			setGrid(null);
 			setStats(null);
 			setCounts([]);
-			setBuildingStates([]);
 			setElapsed(null);
 		} finally {
 			setRunning(false);
@@ -135,21 +144,15 @@ export default function UrbekOptimizer() {
 			)
 		: 20;
 
-	const inactiveSet = useMemo<Set<number>>(() => {
-		if (!grid || !showInactive) return new Set();
-		const set = new Set<number>();
-		for (const state of buildingStates) {
-			if (state.active) continue;
-			for (let dr = 0; dr < state.footprint.h; dr++) {
-				for (let dc = 0; dc < state.footprint.w; dc++) {
-					set.add((state.anchor[0] + dr) * 10000 + state.anchor[1] + dc);
-				}
-			}
-		}
-		return set;
-	}, [buildingStates, grid, showInactive]);
-
 	const usableTiles = stats?.tiles ?? 0;
+
+	const toggleDisabledType = (type: string) => {
+		setDisabledTypes((current) =>
+			current.includes(type)
+				? current.filter((item) => item !== type)
+				: [...current, type].sort(),
+		);
+	};
 
 	return (
 		<div
@@ -205,7 +208,6 @@ export default function UrbekOptimizer() {
 						setGrid(null);
 						setStats(null);
 						setCounts([]);
-						setBuildingStates([]);
 						setLogLines([]);
 						setElapsed(null);
 						setError(null);
@@ -218,14 +220,6 @@ export default function UrbekOptimizer() {
 				<Btn onClick={() => setShowEditor(!showEditor)} bg="#4b5563">
 					{showEditor ? "Hide" : "Edit"} JSON
 				</Btn>
-				{grid && (
-					<Btn
-						onClick={() => setShowInactive(!showInactive)}
-						bg={showInactive ? "#b45309" : "#4b5563"}
-					>
-						{showInactive ? "Hide" : "Show"} inactive
-					</Btn>
-				)}
 				{elapsed != null && (
 					<span style={{ fontSize: 9, color: "#4b5260" }}>
 						{elapsed < 1000
@@ -278,8 +272,6 @@ export default function UrbekOptimizer() {
 						>
 							{grid.flatMap((row, r) =>
 								row.map((cell, c) => {
-									const inactive =
-										showInactive && inactiveSet.has(r * 10000 + c);
 									return (
 										<div
 											key={`${r}-${c}`}
@@ -300,7 +292,6 @@ export default function UrbekOptimizer() {
 												background: cell
 													? colorMap[cell.type] || "#e74c3c"
 													: "#12151e",
-												opacity: inactive ? 0.2 : 1,
 												borderRadius: cellSize > 14 ? 2 : 0,
 											}}
 										/>
@@ -343,12 +334,6 @@ export default function UrbekOptimizer() {
 									style={{ color: colorMap[hovered.type], fontWeight: 700 }}
 								>
 									{hovered.type.replace(/_/g, " ")}
-									{hovered.type !== "road" &&
-										(buildingStateMap.get(
-											hovered.anchor[0] * 10000 + hovered.anchor[1],
-										)?.active
-											? " ✓"
-											: " ✗")}
 								</span>
 							) : (
 								"empty"
@@ -359,8 +344,31 @@ export default function UrbekOptimizer() {
 
 				<div style={{ flex: 1, minWidth: 200, maxWidth: 320 }}>
 					<Panel title="Legend">
+						<div
+							style={{
+								display: "flex",
+								gap: 6,
+								marginBottom: 6,
+							}}
+						>
+							<Btn
+								onClick={() => setDisabledTypes([])}
+								bg="#1f6f4a"
+								disabled={disabledTypes.length === 0}
+							>
+								Enable all
+							</Btn>
+							<Btn
+								onClick={() => setDisabledTypes(Object.keys(defs))}
+								bg="#7c2d12"
+								disabled={Object.keys(enabledDefs).length === 0}
+							>
+								Disable all
+							</Btn>
+						</div>
 						{Object.keys(defs).map((type) => {
 							const def = defs[type];
+							const disabled = disabledTypes.includes(type);
 							const { w, h } = getFootprint(defs, type);
 							const prod = def.production
 								? Object.entries(def.production)
@@ -379,8 +387,15 @@ export default function UrbekOptimizer() {
 										gap: 5,
 										marginBottom: 2,
 										fontSize: 9,
+										opacity: disabled ? 0.45 : 1,
 									}}
 								>
+									<input
+										type="checkbox"
+										checked={!disabled}
+										onChange={() => toggleDisabledType(type)}
+										style={{ margin: 0 }}
+									/>
 									<div
 										style={{
 											width: 10,
@@ -393,6 +408,11 @@ export default function UrbekOptimizer() {
 									<span style={{ color: "#e8e0d4", fontWeight: 600 }}>
 										{type.replace(/_/g, " ")}
 									</span>
+									{disabled && (
+										<span style={{ color: "#ef4444", fontSize: 8 }}>
+											off
+										</span>
+									)}
 									{w > 1 && (
 										<span style={{ color: "#4b5260" }}>
 											{w}×{h}
@@ -440,11 +460,6 @@ export default function UrbekOptimizer() {
 					{stats && (
 						<Panel title="Production">
 							<Row l="Active" v={stats.active} clr="#22c55e" />
-							<Row
-								l="Inactive"
-								v={stats.inactive}
-								clr={stats.inactive > 0 ? "#ef4444" : "#4b5260"}
-							/>
 							{stats.residents > 0 && (
 								<Row l="Residents" v={stats.residents} clr="#60a5fa" />
 							)}

@@ -134,6 +134,19 @@ func placeBuilding(grid Grid, p prepared, buildingType string, r, c int) {
 	}
 }
 
+func removeBuilding(grid Grid, p prepared, r, c int) {
+	cell := grid[r][c]
+	if cell == nil || cell.Type == "road" {
+		return
+	}
+	fp := getFootprint(p, cell.Type)
+	for dr := 0; dr < fp.H; dr++ {
+		for dc := 0; dc < fp.W; dc++ {
+			grid[r+dr][c+dc] = nil
+		}
+	}
+}
+
 func countInRadius(grid Grid, targetType string, r, c, bw, bh, radius int, selfAnchor *[2]int) int {
 	height := len(grid)
 	width := len(grid[0])
@@ -261,6 +274,99 @@ func neighborhoodScore(grid Grid, p prepared, r, c, radius int) int {
 	return score
 }
 
+func stabilizeGrid(grid Grid, p prepared) bool {
+	changed := false
+	for {
+		toRemove := make([][2]int, 0)
+		seen := make(map[int]struct{})
+		for r := 0; r < len(grid); r++ {
+			for c := 0; c < len(grid[0]); c++ {
+				cell := grid[r][c]
+				if cell == nil || cell.Type == "road" {
+					continue
+				}
+				key := cell.Anchor[0]*10000 + cell.Anchor[1]
+				if _, ok := seen[key]; ok {
+					continue
+				}
+				seen[key] = struct{}{}
+				if !isActivePrepared(grid, p, cell.Type, cell.Anchor[0], cell.Anchor[1]) {
+					toRemove = append(toRemove, cell.Anchor)
+				}
+			}
+		}
+		if len(toRemove) == 0 {
+			return changed
+		}
+		changed = true
+		for _, anchor := range toRemove {
+			removeBuilding(grid, p, anchor[0], anchor[1])
+		}
+	}
+}
+
+func stabilizedNeighborhoodScore(grid Grid, p prepared, r, c, radius int) int {
+	sim := cloneGrid(grid)
+	stabilizeGrid(sim, p)
+	return neighborhoodScore(sim, p, r, c, radius)
+}
+
+func canPlaceOnEmpty(grid Grid, p prepared, buildingType string, r, c, width, height int) bool {
+	fp := getFootprint(p, buildingType)
+	if r+fp.H > height || c+fp.W > width {
+		return false
+	}
+	for dr := 0; dr < fp.H; dr++ {
+		for dc := 0; dc < fp.W; dc++ {
+			if grid[r+dr][c+dc] != nil {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func fillEmptyPlacements(grid Grid, p prepared, width, height int, buildingTypes []string) int {
+	placements := 0
+	improved := true
+	for improved {
+		improved = false
+		for r := 0; r < height; r++ {
+			for c := 0; c < width; c++ {
+				if grid[r][c] != nil {
+					continue
+				}
+				bestType := ""
+				bestDelta := 0
+				for _, buildingType := range buildingTypes {
+					if !canPlaceOnEmpty(grid, p, buildingType, r, c, width, height) {
+						continue
+					}
+					fp := getFootprint(p, buildingType)
+					evalR := p.maxRadius + maxInt(fp.W, fp.H)
+					before := stabilizedNeighborhoodScore(grid, p, r, c, evalR)
+					placeBuilding(grid, p, buildingType, r, c)
+					after := stabilizedNeighborhoodScore(grid, p, r, c, evalR)
+					removeBuilding(grid, p, r, c)
+					delta := after - before
+					if delta > bestDelta {
+						bestDelta = delta
+						bestType = buildingType
+					}
+				}
+				if bestType == "" {
+					continue
+				}
+				placeBuilding(grid, p, bestType, r, c)
+				stabilizeGrid(grid, p)
+				placements++
+				improved = true
+			}
+		}
+	}
+	return placements
+}
+
 func placeRoads(grid Grid, p prepared) {
 	minDist := int(^uint(0) >> 1)
 	for _, def := range p.defs {
@@ -280,11 +386,13 @@ func placeRoads(grid Grid, p prepared) {
 }
 
 func totalScore(grid Grid, p prepared, width, height int) int {
+	sim := cloneGrid(grid)
+	stabilizeGrid(sim, p)
 	seen := make(map[int]struct{})
 	score := 0
 	for r := 0; r < height; r++ {
 		for c := 0; c < width; c++ {
-			cell := grid[r][c]
+			cell := sim[r][c]
 			if cell == nil || cell.Type == "road" {
 				continue
 			}
@@ -293,7 +401,7 @@ func totalScore(grid Grid, p prepared, width, height int) int {
 				continue
 			}
 			seen[key] = struct{}{}
-			if isActivePrepared(grid, p, cell.Type, cell.Anchor[0], cell.Anchor[1]) {
+			if isActivePrepared(sim, p, cell.Type, cell.Anchor[0], cell.Anchor[1]) {
 				score += p.metaByKey[cell.Type].score
 			}
 		}
@@ -343,6 +451,7 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 	}
 	sortByScore(noReq1x1)
 	sortByScore(bigTypes)
+	allTypes := append(append([]string{}, bigTypes...), types1x1...)
 
 	addLog("Phase 0: Roads")
 	placeRoads(grid, p)
@@ -360,6 +469,7 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 	} else {
 		addLog("Phase 1: No eligible 1x1 base building found")
 	}
+	stabilizeGrid(grid, p)
 
 	addLog(fmt.Sprintf("  Base score: %d", totalScore(grid, p, width, height)))
 	addLog("Phase 2: Marginal upgrades (1x1 swaps + 2x2 promotions)")
@@ -382,7 +492,7 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 				}
 
 				oldType := cell.Type
-				before := neighborhoodScore(grid, p, r, c, p.maxRadius)
+				before := stabilizedNeighborhoodScore(grid, p, r, c, p.maxRadius)
 				bestDelta := 0
 				bestType := ""
 				for _, nextType := range types1x1 {
@@ -390,7 +500,7 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 						continue
 					}
 					grid[r][c] = &GridCell{Type: nextType, Anchor: [2]int{r, c}}
-					delta := neighborhoodScore(grid, p, r, c, p.maxRadius) - before
+					delta := stabilizedNeighborhoodScore(grid, p, r, c, p.maxRadius) - before
 					if delta > bestDelta {
 						bestDelta = delta
 						bestType = nextType
@@ -399,6 +509,7 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 				grid[r][c] = &GridCell{Type: oldType, Anchor: [2]int{r, c}}
 				if bestType != "" {
 					grid[r][c] = &GridCell{Type: bestType, Anchor: [2]int{r, c}}
+					stabilizeGrid(grid, p)
 					improved = true
 				}
 			}
@@ -432,15 +543,16 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 					}
 
 					evalR := p.maxRadius + maxInt(fp.W, fp.H)
-					before := neighborhoodScore(grid, p, r, c, evalR)
+					before := stabilizedNeighborhoodScore(grid, p, r, c, evalR)
 					for dr := 0; dr < fp.H; dr++ {
 						for dc := 0; dc < fp.W; dc++ {
 							grid[r+dr][c+dc] = nil
 						}
 					}
 					placeBuilding(grid, p, buildingType, r, c)
-					after := neighborhoodScore(grid, p, r, c, evalR)
+					after := stabilizedNeighborhoodScore(grid, p, r, c, evalR)
 					if after > before {
+						stabilizeGrid(grid, p)
 						improved = true
 						continue
 					}
@@ -453,6 +565,11 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 					}
 				}
 			}
+		}
+
+		filled := fillEmptyPlacements(grid, p, width, height, allTypes)
+		if filled > 0 {
+			improved = true
 		}
 
 		if pass%3 == 0 {
@@ -497,13 +614,14 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 						evalR := p.maxRadius + maxInt(absInt(r2-r1), absInt(c2-c1))
 						mr := (r1 + r2) / 2
 						mc := (c1 + c2) / 2
-						before := neighborhoodScore(grid, p, mr, mc, evalR)
+						before := stabilizedNeighborhoodScore(grid, p, mr, mc, evalR)
 						aType := a.Type
 						bType := b.Type
 						grid[r1][c1] = &GridCell{Type: bType, Anchor: [2]int{r1, c1}}
 						grid[r2][c2] = &GridCell{Type: aType, Anchor: [2]int{r2, c2}}
-						after := neighborhoodScore(grid, p, mr, mc, evalR)
+						after := stabilizedNeighborhoodScore(grid, p, mr, mc, evalR)
 						if after > before {
+							stabilizeGrid(grid, p)
 							swapImproved = true
 							swapCount++
 						} else {
@@ -530,7 +648,7 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 				continue
 			}
 			oldType := cell.Type
-			before := neighborhoodScore(grid, p, r, c, p.maxRadius)
+			before := stabilizedNeighborhoodScore(grid, p, r, c, p.maxRadius)
 			bestDelta := 0
 			bestType := ""
 			for _, nextType := range types1x1 {
@@ -538,7 +656,7 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 					continue
 				}
 				grid[r][c] = &GridCell{Type: nextType, Anchor: [2]int{r, c}}
-				delta := neighborhoodScore(grid, p, r, c, p.maxRadius) - before
+				delta := stabilizedNeighborhoodScore(grid, p, r, c, p.maxRadius) - before
 				if delta > bestDelta {
 					bestDelta = delta
 					bestType = nextType
@@ -547,13 +665,17 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 			grid[r][c] = &GridCell{Type: oldType, Anchor: [2]int{r, c}}
 			if bestType != "" {
 				grid[r][c] = &GridCell{Type: bestType, Anchor: [2]int{r, c}}
+				stabilizeGrid(grid, p)
 				finalReplacements++
 			}
 		}
 	}
 
+	refilled := fillEmptyPlacements(grid, p, width, height, allTypes)
+	stabilizeGrid(grid, p)
+
 	score := totalScore(grid, p, width, height)
-	addLog(fmt.Sprintf("  %d final replacements -> %d", finalReplacements, score))
+	addLog(fmt.Sprintf("  %d final replacements, %d refills -> %d", finalReplacements, refilled, score))
 	addLog("Done")
 
 	return Result{

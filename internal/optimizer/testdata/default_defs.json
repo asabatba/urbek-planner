@@ -1,10 +1,21 @@
 {
   "farm": {
     "production": {
-      "food": 22
+      "food": 14
     },
     "consumption": {
       "work": 5
+    },
+    "constraints": {
+      "road_distance_max": 5
+    }
+  },
+  "red_orchard": {
+    "production": {
+      "food": 32
+    },
+    "consumption": {
+      "work": 10
     },
     "constraints": {
       "road_distance_max": 5

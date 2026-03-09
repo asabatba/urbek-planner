@@ -76,6 +76,66 @@ func TestIsActiveRoadDistance(t *testing.T) {
 	}
 }
 
+func TestStabilizeGridRemovesInactiveCascades(t *testing.T) {
+	zero := 0
+	defs := BuildingDefs{
+		"farm": {
+			Production:  ResourceMap{"food": 22},
+			Constraints: &BuildingConstraints{RoadDistanceMax: &zero},
+		},
+		"farm_house": {
+			Production: ResourceMap{"food": 100},
+			Requirements: []BuildingRequirement{
+				{Type: "count", Target: "farm", Radius: 1, Operator: ">=", Value: 1},
+			},
+		},
+	}
+
+	p := prepare(defs)
+	grid := makeGrid(2, 1)
+	placeBuilding(grid, p, "farm", 0, 0)
+	placeBuilding(grid, p, "farm_house", 0, 1)
+
+	if !stabilizeGrid(grid, p) {
+		t.Fatal("expected stabilizeGrid to remove invalid buildings")
+	}
+	if grid[0][0] != nil || grid[0][1] != nil {
+		t.Fatal("expected cascading invalid buildings to disappear")
+	}
+}
+
+func TestFillEmptyPlacementsRefillsHoles(t *testing.T) {
+	defs := BuildingDefs{
+		"base": {Production: ResourceMap{"food": 5}},
+		"boosted": {
+			Production: ResourceMap{"food": 20},
+			Requirements: []BuildingRequirement{
+				{Type: "count", Target: "support", Radius: 1, Operator: ">=", Value: 1},
+			},
+		},
+		"support": {Production: ResourceMap{"food": 1}},
+	}
+
+	p := prepare(defs)
+	grid := makeGrid(2, 1)
+	placeBuilding(grid, p, "support", 0, 0)
+	placeBuilding(grid, p, "boosted", 0, 1)
+	removeBuilding(grid, p, 0, 0)
+	stabilizeGrid(grid, p)
+
+	if grid[0][1] != nil {
+		t.Fatal("expected unsupported building to disappear before refill")
+	}
+
+	refilled := fillEmptyPlacements(grid, p, 2, 1, []string{"boosted", "base", "support"})
+	if refilled != 2 {
+		t.Fatalf("expected both holes to be refilled, got %d", refilled)
+	}
+	if grid[0][0] == nil || grid[0][1] == nil {
+		t.Fatal("expected empty tiles to be refilled")
+	}
+}
+
 func TestRunParityFixtures(t *testing.T) {
 	defs := loadDefaultDefs(t)
 	cases := []struct {
@@ -90,41 +150,39 @@ func TestRunParityFixtures(t *testing.T) {
 			name:  "12x12",
 			w:     12,
 			h:     12,
-			score: 5975,
+			score: 3840,
 			log: []string{
 				"Phase 0: Roads",
-				"Phase 1: Fill base -> farm (22 prod)",
-				"  Base score: 2640",
+				"Phase 1: Fill base -> red_orchard (32 prod)",
+				"  Base score: 3840",
 				"Phase 2: Marginal upgrades (1x1 swaps + 2x2 promotions)",
-				"  Pass 3: 5975",
-				"  Converged after 3 passes -> 5975",
+				"  Converged after 1 passes -> 3840",
 				"Phase 3: Pairwise swaps",
-				"  0 swaps -> 5975",
+				"  0 swaps -> 3840",
 				"Phase 4: Final cleanup",
-				"  0 final replacements -> 5975",
+				"  0 final replacements, 0 refills -> 3840",
 				"Done",
 			},
-			hash: "a31b5d19e76a5e301f0bdd4bebd7c702607c9c9fd7666a3dfe4ffdc7ef4fe5b9",
+			hash: "61e3ece731336e80c50046256573582b7a9d91385d92a3e3c5f3a80091ee2f29",
 		},
 		{
 			name:  "16x16",
 			w:     16,
 			h:     16,
-			score: 11729,
+			score: 7168,
 			log: []string{
 				"Phase 0: Roads",
-				"Phase 1: Fill base -> farm (22 prod)",
-				"  Base score: 4928",
+				"Phase 1: Fill base -> red_orchard (32 prod)",
+				"  Base score: 7168",
 				"Phase 2: Marginal upgrades (1x1 swaps + 2x2 promotions)",
-				"  Pass 3: 11729",
-				"  Converged after 3 passes -> 11729",
+				"  Converged after 1 passes -> 7168",
 				"Phase 3: Pairwise swaps",
-				"  0 swaps -> 11729",
+				"  0 swaps -> 7168",
 				"Phase 4: Final cleanup",
-				"  0 final replacements -> 11729",
+				"  0 final replacements, 0 refills -> 7168",
 				"Done",
 			},
-			hash: "de4adcf7f1d6c9d4ca2609c7b1a07da5412e1bab4e67f428a66a45586e372143",
+			hash: "c42e2d72aa6f0400ff914e849c942cec4acce94a84ebb1de908317cb2dba0c4a",
 		},
 	}
 

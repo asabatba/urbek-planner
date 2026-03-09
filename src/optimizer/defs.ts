@@ -2,7 +2,7 @@ import type { BuildingDefs } from "./types";
 
 const DEFAULT_DEFS: BuildingDefs = {
 	farm: {
-		production: { food: 22 },
+		production: { food: 14 },
 		consumption: { work: 5 },
 		constraints: { road_distance_max: 5 },
 	},
@@ -21,46 +21,46 @@ const DEFAULT_DEFS: BuildingDefs = {
 			{ type: "count", target: "farm", radius: 3, operator: ">=", value: 12 },
 		],
 	},
-	tenant_farmer: {
-		production: { food: 75 },
-		storage: { food: 50 },
-		residents: 10,
-		happiness: 1,
-		requirements: [
-			{
-				type: "count",
-				target: "tenant_farmer",
-				radius: 1,
-				operator: "<=",
-				value: 5,
-			},
-			{ type: "count", target: "farm", radius: 1, operator: ">=", value: 3 },
-		],
-	},
-	landlord_house: {
-		footprint: { w: 2, h: 2 },
-		production: { food: 300 },
-		storage: { food: 200 },
-		consumption: { work: 100 },
-		residents: 10,
-		happiness: 11,
-		requirements: [
-			{
-				type: "count",
-				target: "landlord_house",
-				radius: 8,
-				operator: "=",
-				value: 0,
-			},
-			{
-				type: "count",
-				target: "tenant_farmer",
-				radius: 5,
-				operator: ">=",
-				value: 4,
-			},
-		],
-	},
+	// tenant_farmer: {
+	// 	production: { food: 75 },
+	// 	storage: { food: 50 },
+	// 	residents: 10,
+	// 	happiness: 1,
+	// 	requirements: [
+	// 		{
+	// 			type: "count",
+	// 			target: "tenant_farmer",
+	// 			radius: 1,
+	// 			operator: "<=",
+	// 			value: 5,
+	// 		},
+	// 		{ type: "count", target: "farm", radius: 1, operator: ">=", value: 3 },
+	// 	],
+	// },
+	// landlord_house: {
+	// 	footprint: { w: 2, h: 2 },
+	// 	production: { food: 300 },
+	// 	storage: { food: 200 },
+	// 	consumption: { work: 100 },
+	// 	residents: 10,
+	// 	happiness: 11,
+	// 	requirements: [
+	// 		{
+	// 			type: "count",
+	// 			target: "landlord_house",
+	// 			radius: 8,
+	// 			operator: "=",
+	// 			value: 0,
+	// 		},
+	// 		{
+	// 			type: "count",
+	// 			target: "tenant_farmer",
+	// 			radius: 5,
+	// 			operator: ">=",
+	// 			value: 4,
+	// 		},
+	// 	],
+	// },
 	orchard: {
 		production: { food: 32 },
 		consumption: { work: 5, skilled_work: 7 },

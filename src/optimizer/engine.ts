@@ -41,6 +41,17 @@ function placeBuilding(
 	}
 }
 
+function removeBuilding(grid: Grid, defs: BuildingDefs, r: number, c: number): void {
+	const cell = grid[r][c];
+	if (!cell || cell.type === "road") return;
+	const { w, h } = getFp(defs, cell.type);
+	for (let dr = 0; dr < h; dr++) {
+		for (let dc = 0; dc < w; dc++) {
+			grid[r + dr][c + dc] = null;
+		}
+	}
+}
+
 function countInRadius(
 	grid: Grid,
 	targetType: string,
@@ -213,6 +224,108 @@ function neighborhoodScore(
 	return score;
 }
 
+function cloneGrid(grid: Grid): Grid {
+	return grid.map((row) =>
+		row.map((cell) => (cell ? { type: cell.type, anchor: [...cell.anchor] as [number, number] } : null)),
+	);
+}
+
+function stabilizeGrid(grid: Grid, defs: BuildingDefs): boolean {
+	let changed = false;
+	for (;;) {
+		const toRemove: Array<[number, number]> = [];
+		const seen = new Set<number>();
+		for (let r = 0; r < grid.length; r++) {
+			for (let c = 0; c < grid[0].length; c++) {
+				const cell = grid[r][c];
+				if (!cell || cell.type === "road") continue;
+				const key = cell.anchor[0] * 10000 + cell.anchor[1];
+				if (seen.has(key)) continue;
+				seen.add(key);
+				if (!isActive(grid, defs, cell.type, cell.anchor[0], cell.anchor[1])) {
+					toRemove.push(cell.anchor);
+				}
+			}
+		}
+		if (toRemove.length === 0) return changed;
+		changed = true;
+		for (const [r, c] of toRemove) removeBuilding(grid, defs, r, c);
+	}
+}
+
+function stabilizedNeighborhoodScore(
+	grid: Grid,
+	defs: BuildingDefs,
+	r: number,
+	c: number,
+	radius: number,
+): number {
+	const sim = cloneGrid(grid);
+	stabilizeGrid(sim, defs);
+	return neighborhoodScore(sim, defs, r, c, radius);
+}
+
+function canPlaceOnEmpty(
+	grid: Grid,
+	defs: BuildingDefs,
+	type: string,
+	r: number,
+	c: number,
+	width: number,
+	height: number,
+): boolean {
+	const fp = getFp(defs, type);
+	if (r + fp.h > height || c + fp.w > width) return false;
+	for (let dr = 0; dr < fp.h; dr++) {
+		for (let dc = 0; dc < fp.w; dc++) {
+			if (grid[r + dr][c + dc] !== null) return false;
+		}
+	}
+	return true;
+}
+
+function fillEmptyPlacements(
+	grid: Grid,
+	defs: BuildingDefs,
+	width: number,
+	height: number,
+	types: string[],
+	maxR: number,
+): number {
+	let placements = 0;
+	let improved = true;
+	while (improved) {
+		improved = false;
+		for (let r = 0; r < height; r++) {
+			for (let c = 0; c < width; c++) {
+				if (grid[r][c] !== null) continue;
+				let bestType: string | null = null;
+				let bestDelta = 0;
+				for (const type of types) {
+					if (!canPlaceOnEmpty(grid, defs, type, r, c, width, height)) continue;
+					const fp = getFp(defs, type);
+					const evalR = maxR + Math.max(fp.w, fp.h);
+					const before = stabilizedNeighborhoodScore(grid, defs, r, c, evalR);
+					placeBuilding(grid, defs, type, r, c);
+					const after = stabilizedNeighborhoodScore(grid, defs, r, c, evalR);
+					removeBuilding(grid, defs, r, c);
+					const delta = after - before;
+					if (delta > bestDelta) {
+						bestDelta = delta;
+						bestType = type;
+					}
+				}
+				if (!bestType) continue;
+				placeBuilding(grid, defs, bestType, r, c);
+				stabilizeGrid(grid, defs);
+				placements++;
+				improved = true;
+			}
+		}
+	}
+	return placements;
+}
+
 function placeRoads(grid: Grid, defs: BuildingDefs): void {
 	let minDist = Infinity;
 	for (const def of Object.values(defs)) {
@@ -249,6 +362,7 @@ export function runOptimizer(
 	const bigTypes = types
 		.filter((t) => getFp(defs, t).w > 1 || getFp(defs, t).h > 1)
 		.sort((a, b) => buildingScore(defs[b]) - buildingScore(defs[a]));
+	const allTypes = [...bigTypes, ...types1x1];
 
 	addLog("Phase 0: Roads");
 	placeRoads(grid, defs);
@@ -266,18 +380,21 @@ export function runOptimizer(
 	} else {
 		addLog("Phase 1: No eligible 1x1 base building found");
 	}
+	stabilizeGrid(grid, defs);
 
 	const totalScore = (): number => {
+		const sim = cloneGrid(grid);
+		stabilizeGrid(sim, defs);
 		let s = 0;
 		const seen = new Set<number>();
 		for (let r = 0; r < height; r++) {
 			for (let c = 0; c < width; c++) {
-				const cell = grid[r][c];
+				const cell = sim[r][c];
 				if (!cell || cell.type === "road") continue;
 				const key = cell.anchor[0] * 10000 + cell.anchor[1];
 				if (seen.has(key)) continue;
 				seen.add(key);
-				if (isActive(grid, defs, cell.type, cell.anchor[0], cell.anchor[1])) {
+				if (isActive(sim, defs, cell.type, cell.anchor[0], cell.anchor[1])) {
 					s += buildingScore(defs[cell.type]);
 				}
 			}
@@ -304,14 +421,15 @@ export function runOptimizer(
 				if (w !== 1 || h !== 1) continue;
 
 				const oldType = cell.type;
-				const before = neighborhoodScore(grid, defs, r, c, maxR);
+				const before = stabilizedNeighborhoodScore(grid, defs, r, c, maxR);
 				let bestDelta = 0;
 				let bestType: string | null = null;
 
 				for (const nt of types1x1) {
 					if (nt === oldType) continue;
 					grid[r][c] = { type: nt, anchor: [r, c] };
-					const delta = neighborhoodScore(grid, defs, r, c, maxR) - before;
+					const delta =
+						stabilizedNeighborhoodScore(grid, defs, r, c, maxR) - before;
 					if (delta > bestDelta) {
 						bestDelta = delta;
 						bestType = nt;
@@ -320,6 +438,7 @@ export function runOptimizer(
 				grid[r][c] = { type: oldType, anchor: [r, c] };
 				if (bestType) {
 					grid[r][c] = { type: bestType, anchor: [r, c] };
+					stabilizeGrid(grid, defs);
 					improved = true;
 				}
 			}
@@ -353,15 +472,16 @@ export function runOptimizer(
 					if (!canReplace) continue;
 
 					const evalR = maxR + Math.max(bFp.w, bFp.h);
-					const before = neighborhoodScore(grid, defs, r, c, evalR);
+					const before = stabilizedNeighborhoodScore(grid, defs, r, c, evalR);
 
 					for (let dr = 0; dr < bFp.h; dr++) {
 						for (let dc = 0; dc < bFp.w; dc++) grid[r + dr][c + dc] = null;
 					}
 					placeBuilding(grid, defs, bType, r, c);
-					const after = neighborhoodScore(grid, defs, r, c, evalR);
+					const after = stabilizedNeighborhoodScore(grid, defs, r, c, evalR);
 
 					if (after > before) {
+						stabilizeGrid(grid, defs);
 						improved = true;
 					} else {
 						let i = 0;
@@ -374,6 +494,9 @@ export function runOptimizer(
 				}
 			}
 		}
+
+		const filled = fillEmptyPlacements(grid, defs, width, height, allTypes, maxR);
+		if (filled > 0) improved = true;
 
 		if (pass % 3 === 0) addLog(`  Pass ${pass}: ${totalScore()}`);
 	}
@@ -419,15 +542,16 @@ export function runOptimizer(
 						const evalR = maxR + Math.max(Math.abs(r2 - r1), Math.abs(c2 - c1));
 						const mr = Math.floor((r1 + r2) / 2);
 						const mc = Math.floor((c1 + c2) / 2);
-						const before = neighborhoodScore(grid, defs, mr, mc, evalR);
+						const before = stabilizedNeighborhoodScore(grid, defs, mr, mc, evalR);
 
 						const aType = a.type;
 						const bType = b.type;
 						grid[r1][c1] = { type: bType, anchor: [r1, c1] };
 						grid[r2][c2] = { type: aType, anchor: [r2, c2] };
-						const after = neighborhoodScore(grid, defs, mr, mc, evalR);
+						const after = stabilizedNeighborhoodScore(grid, defs, mr, mc, evalR);
 
 						if (after > before) {
+							stabilizeGrid(grid, defs);
 							swapImproved = true;
 							swapCount++;
 						} else {
@@ -457,13 +581,13 @@ export function runOptimizer(
 			if (getFp(defs, cell.type).w !== 1) continue;
 
 			const oldType = cell.type;
-			const before = neighborhoodScore(grid, defs, r, c, maxR);
+			const before = stabilizedNeighborhoodScore(grid, defs, r, c, maxR);
 			let bestD = 0;
 			let bestT: string | null = null;
 			for (const nt of types1x1) {
 				if (nt === oldType) continue;
 				grid[r][c] = { type: nt, anchor: [r, c] };
-				const d = neighborhoodScore(grid, defs, r, c, maxR) - before;
+				const d = stabilizedNeighborhoodScore(grid, defs, r, c, maxR) - before;
 				if (d > bestD) {
 					bestD = d;
 					bestT = nt;
@@ -472,11 +596,14 @@ export function runOptimizer(
 			grid[r][c] = { type: oldType, anchor: [r, c] };
 			if (bestT) {
 				grid[r][c] = { type: bestT, anchor: [r, c] };
+				stabilizeGrid(grid, defs);
 				fr++;
 			}
 		}
 	}
-	addLog(`  ${fr} final replacements -> ${totalScore()}`);
+	const refilled = fillEmptyPlacements(grid, defs, width, height, allTypes, maxR);
+	stabilizeGrid(grid, defs);
+	addLog(`  ${fr} final replacements, ${refilled} refills -> ${totalScore()}`);
 	addLog("Done");
 
 	return { grid, log, score: totalScore() };

@@ -3,13 +3,13 @@ import { createOptimizationJob, waitForOptimizationResult } from "./api";
 import { Btn, Lab, NI, Panel, Row } from "./components";
 import DEFAULT_DEFS from "./defs";
 import { getFp, isActive } from "./engine";
+import type { BuildingDefs, Grid, HoveredCell, Stats } from "./types";
 import {
 	computeStats,
 	getAllRes,
 	getBuildingCounts,
 	makeColorMap,
 } from "./view-model";
-import type { BuildingDefs, Grid, HoveredCell, Stats } from "./types";
 
 const FONT = "'JetBrains Mono', 'Fira Code', 'Source Code Pro', monospace";
 
@@ -342,7 +342,9 @@ export default function UrbekOptimizer() {
 						>
 							({hovered.r},{hovered.c}){" "}
 							{hovered.type ? (
-								<span style={{ color: colorMap[hovered.type], fontWeight: 700 }}>
+								<span
+									style={{ color: colorMap[hovered.type], fontWeight: 700 }}
+								>
 									{hovered.type.replace(/_/g, " ")}
 									{hovered.type !== "road" &&
 										grid &&

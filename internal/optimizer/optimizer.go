@@ -2,6 +2,7 @@ package optimizer
 
 import (
 	"fmt"
+	"math"
 	"sort"
 )
 
@@ -79,6 +80,28 @@ type prepared struct {
 	objective objectiveConfig
 }
 
+type anchorSnapshot struct {
+	exists bool
+	typ    string
+}
+
+type trialTxn struct {
+	startMetrics   objectiveMetrics
+	touchedCells   map[int]*GridCell
+	touchedAnchors map[int]anchorSnapshot
+}
+
+type optimizerState struct {
+	p           prepared
+	width       int
+	height      int
+	grid        Grid
+	anchors     map[int]string
+	typeAnchors map[string]map[int]struct{}
+	metrics     objectiveMetrics
+	roadDist    [][]int
+}
+
 const scoreEpsilon = 1e-9
 
 func defaultObjective() objectiveConfig {
@@ -87,6 +110,14 @@ func defaultObjective() objectiveConfig {
 
 func formatScore(score float64) string {
 	return fmt.Sprintf("%.2f", score)
+}
+
+func anchorKey(r, c int) int {
+	return r*10000 + c
+}
+
+func decodeAnchor(key int) (int, int) {
+	return key / 10000, key % 10000
 }
 
 func normalizeDefs(raw BuildingDefs) (BuildingDefs, error) {
@@ -122,8 +153,11 @@ func prepare(defs BuildingDefs) prepared {
 			fp = *def.Footprint
 		}
 		netTarget := def.Production[objective.PrimaryResource] - def.Consumption[objective.PrimaryResource]
-		objectiveValue := float64(netTarget) / float64(fp.W*fp.H)
-		metaByKey[key] = meta{fp: fp, netTarget: netTarget, objective: objectiveValue}
+		metaByKey[key] = meta{
+			fp:        fp,
+			netTarget: netTarget,
+			objective: float64(netTarget) / float64(fp.W*fp.H),
+		}
 		for _, req := range def.Requirements {
 			if req.Radius > maxRadius {
 				maxRadius = req.Radius
@@ -151,83 +185,219 @@ func makeGrid(width, height int) Grid {
 	return grid
 }
 
-func placeBuilding(grid Grid, p prepared, buildingType string, r, c int) {
-	fp := getFootprint(p, buildingType)
-	anchor := [2]int{r, c}
-	for dr := 0; dr < fp.H; dr++ {
-		for dc := 0; dc < fp.W; dc++ {
-			grid[r+dr][c+dc] = &GridCell{Type: buildingType, Anchor: anchor}
+func newOptimizerState(width, height int, p prepared) *optimizerState {
+	roadDist := make([][]int, height)
+	for r := 0; r < height; r++ {
+		roadDist[r] = make([]int, width)
+		for c := 0; c < width; c++ {
+			roadDist[r][c] = math.MaxInt
 		}
+	}
+	return &optimizerState{
+		p:           p,
+		width:       width,
+		height:      height,
+		grid:        makeGrid(width, height),
+		anchors:     map[int]string{},
+		typeAnchors: map[string]map[int]struct{}{},
+		roadDist:    roadDist,
 	}
 }
 
-func removeBuilding(grid Grid, p prepared, r, c int) {
-	cell := grid[r][c]
-	if cell == nil || cell.Type == "road" {
+func (s *optimizerState) score() float64 {
+	return s.metrics.Score()
+}
+
+func (s *optimizerState) beginTrial() *trialTxn {
+	return &trialTxn{
+		startMetrics:   s.metrics,
+		touchedCells:   map[int]*GridCell{},
+		touchedAnchors: map[int]anchorSnapshot{},
+	}
+}
+
+func (tx *trialTxn) markCell(s *optimizerState, r, c int) {
+	if tx == nil {
 		return
 	}
-	fp := getFootprint(p, cell.Type)
-	for dr := 0; dr < fp.H; dr++ {
-		for dc := 0; dc < fp.W; dc++ {
-			grid[r+dr][c+dc] = nil
+	key := anchorKey(r, c)
+	if _, ok := tx.touchedCells[key]; ok {
+		return
+	}
+	tx.touchedCells[key] = s.grid[r][c]
+}
+
+func (tx *trialTxn) markAnchor(s *optimizerState, key int) {
+	if tx == nil {
+		return
+	}
+	if _, ok := tx.touchedAnchors[key]; ok {
+		return
+	}
+	typ, exists := s.anchors[key]
+	tx.touchedAnchors[key] = anchorSnapshot{exists: exists, typ: typ}
+}
+
+func (tx *trialTxn) rollback(s *optimizerState) {
+	for key, snapshot := range tx.touchedAnchors {
+		if current, ok := s.anchors[key]; ok {
+			delete(s.anchors, key)
+			delete(s.typeAnchors[current], key)
+		}
+		if snapshot.exists {
+			s.anchors[key] = snapshot.typ
+			if s.typeAnchors[snapshot.typ] == nil {
+				s.typeAnchors[snapshot.typ] = map[int]struct{}{}
+			}
+			s.typeAnchors[snapshot.typ][key] = struct{}{}
+		}
+	}
+	for key, cell := range tx.touchedCells {
+		r, c := decodeAnchor(key)
+		s.grid[r][c] = cell
+	}
+	s.metrics = tx.startMetrics
+}
+
+func (s *optimizerState) setCell(tx *trialTxn, r, c int, cell *GridCell) {
+	if tx != nil {
+		tx.markCell(s, r, c)
+	}
+	s.grid[r][c] = cell
+}
+
+func (s *optimizerState) addBuilding(tx *trialTxn, buildingType string, r, c int) {
+	key := anchorKey(r, c)
+	if tx != nil {
+		tx.markAnchor(s, key)
+	}
+	s.anchors[key] = buildingType
+	if s.typeAnchors[buildingType] == nil {
+		s.typeAnchors[buildingType] = map[int]struct{}{}
+	}
+	s.typeAnchors[buildingType][key] = struct{}{}
+
+	meta := s.p.metaByKey[buildingType]
+	s.metrics.net += meta.netTarget
+	s.metrics.tiles += meta.fp.W * meta.fp.H
+	anchor := [2]int{r, c}
+	for dr := 0; dr < meta.fp.H; dr++ {
+		for dc := 0; dc < meta.fp.W; dc++ {
+			s.setCell(tx, r+dr, c+dc, &GridCell{Type: buildingType, Anchor: anchor})
 		}
 	}
 }
 
-func countInRadius(grid Grid, targetType string, r, c, bw, bh, radius int, selfAnchor *[2]int) int {
-	height := len(grid)
-	width := len(grid[0])
-	seen := make(map[int]struct{})
-	count := 0
-	for nr := maxInt(0, r-radius); nr <= minInt(height-1, r+bh-1+radius); nr++ {
-		for nc := maxInt(0, c-radius); nc <= minInt(width-1, c+bw-1+radius); nc++ {
-			cell := grid[nr][nc]
-			if cell == nil || cell.Type != targetType {
-				continue
+func (s *optimizerState) removeAnchor(tx *trialTxn, key int) {
+	buildingType, ok := s.anchors[key]
+	if !ok {
+		return
+	}
+	if tx != nil {
+		tx.markAnchor(s, key)
+	}
+	delete(s.anchors, key)
+	delete(s.typeAnchors[buildingType], key)
+
+	r, c := decodeAnchor(key)
+	fp := s.p.metaByKey[buildingType].fp
+	s.metrics.net -= s.p.metaByKey[buildingType].netTarget
+	s.metrics.tiles -= fp.W * fp.H
+	for dr := 0; dr < fp.H; dr++ {
+		for dc := 0; dc < fp.W; dc++ {
+			s.setCell(tx, r+dr, c+dc, nil)
+		}
+	}
+}
+
+func (s *optimizerState) placeRoads() {
+	minDist := math.MaxInt
+	for _, def := range s.p.defs {
+		if def.Constraints != nil && def.Constraints.RoadDistanceMax != nil && *def.Constraints.RoadDistanceMax < minDist {
+			minDist = *def.Constraints.RoadDistanceMax
+		}
+	}
+	if minDist == math.MaxInt {
+		return
+	}
+	spacing := 2*minDist + 1
+	for r := minDist; r < s.height; r += spacing {
+		for c := 0; c < s.width; c++ {
+			s.grid[r][c] = &GridCell{Type: "road", Anchor: [2]int{r, c}}
+		}
+	}
+	s.rebuildRoadDistances()
+}
+
+func (s *optimizerState) rebuildRoadDistances() {
+	roads := make([][2]int, 0)
+	for r := 0; r < s.height; r++ {
+		for c := 0; c < s.width; c++ {
+			if s.grid[r][c] != nil && s.grid[r][c].Type == "road" {
+				roads = append(roads, [2]int{r, c})
 			}
-			key := cell.Anchor[0]*10000 + cell.Anchor[1]
-			if _, ok := seen[key]; ok {
-				continue
-			}
-			seen[key] = struct{}{}
-			if selfAnchor != nil && cell.Anchor == *selfAnchor {
-				continue
-			}
-			minDistance := int(^uint(0) >> 1)
-			for br := r; br < r+bh; br++ {
-				for bc := c; bc < c+bw; bc++ {
-					d := maxInt(absInt(nr-br), absInt(nc-bc))
-					if d < minDistance {
-						minDistance = d
-					}
+		}
+	}
+	for r := 0; r < s.height; r++ {
+		for c := 0; c < s.width; c++ {
+			best := math.MaxInt
+			for _, road := range roads {
+				d := maxInt(absInt(road[0]-r), absInt(road[1]-c))
+				if d < best {
+					best = d
 				}
 			}
-			if minDistance <= radius {
-				count++
-			}
+			s.roadDist[r][c] = best
+		}
+	}
+}
+
+func rectanglesWithinRadius(r1, c1, w1, h1, r2, c2, w2, h2, radius int) bool {
+	b1r := r1 + h1 - 1
+	b1c := c1 + w1 - 1
+	b2r := r2 + h2 - 1
+	b2c := c2 + w2 - 1
+
+	dr := 0
+	if r2 > b1r {
+		dr = r2 - b1r
+	} else if r1 > b2r {
+		dr = r1 - b2r
+	}
+	dc := 0
+	if c2 > b1c {
+		dc = c2 - b1c
+	} else if c1 > b2c {
+		dc = c1 - b2c
+	}
+	return maxInt(dr, dc) <= radius
+}
+
+func (s *optimizerState) countInRadius(targetType string, r, c, bw, bh, radius int, selfKey int) int {
+	targets := s.typeAnchors[targetType]
+	if len(targets) == 0 {
+		return 0
+	}
+	targetFp := getFootprint(s.p, targetType)
+	count := 0
+	for key := range targets {
+		if key == selfKey {
+			continue
+		}
+		tr, tc := decodeAnchor(key)
+		if rectanglesWithinRadius(r, c, bw, bh, tr, tc, targetFp.W, targetFp.H, radius) {
+			count++
 		}
 	}
 	return count
 }
 
-func nearestRoadDist(grid Grid, r, c, bw, bh int) int {
-	best := int(^uint(0) >> 1)
-	for nr := 0; nr < len(grid); nr++ {
-		for nc := 0; nc < len(grid[0]); nc++ {
-			cell := grid[nr][nc]
-			if cell == nil || cell.Type != "road" {
-				continue
-			}
-			for br := r; br < r+bh; br++ {
-				for bc := c; bc < c+bw; bc++ {
-					d := maxInt(absInt(nr-br), absInt(nc-bc))
-					if d < best {
-						best = d
-					}
-				}
-			}
-			if best <= 1 {
-				return best
+func (s *optimizerState) nearestRoadDist(r, c, bw, bh int) int {
+	best := math.MaxInt
+	for br := r; br < r+bh; br++ {
+		for bc := c; bc < c+bw; bc++ {
+			if s.roadDist[br][bc] < best {
+				best = s.roadDist[br][bc]
 			}
 		}
 	}
@@ -251,17 +421,17 @@ func checkOp(actual int, op string, expected int) bool {
 	}
 }
 
-func meetsRequirementsPrepared(grid Grid, p prepared, buildingType string, r, c int) bool {
-	def, ok := p.defs[buildingType]
+func (s *optimizerState) meetsRequirements(buildingType string, r, c int) bool {
+	def, ok := s.p.defs[buildingType]
 	if !ok {
 		return false
 	}
-	fp := getFootprint(p, buildingType)
+	fp := getFootprint(s.p, buildingType)
+	selfKey := anchorKey(r, c)
 	for _, req := range def.Requirements {
 		switch req.Type {
 		case "count":
-			selfAnchor := [2]int{r, c}
-			count := countInRadius(grid, req.Target, r, c, fp.W, fp.H, req.Radius, &selfAnchor)
+			count := s.countInRadius(req.Target, r, c, fp.W, fp.H, req.Radius, selfKey)
 			if !checkOp(count, req.Operator, req.Value) {
 				return false
 			}
@@ -274,241 +444,403 @@ func meetsRequirementsPrepared(grid Grid, p prepared, buildingType string, r, c 
 	return true
 }
 
-func IsActive(grid Grid, defs BuildingDefs, buildingType string, r, c int) bool {
-	p := prepare(defs)
-	return isActivePrepared(grid, p, buildingType, r, c)
-}
-
-func isActivePrepared(grid Grid, p prepared, buildingType string, r, c int) bool {
-	def, ok := p.defs[buildingType]
+func (s *optimizerState) isActive(buildingType string, r, c int) bool {
+	def, ok := s.p.defs[buildingType]
 	if !ok {
 		return false
 	}
-	fp := getFootprint(p, buildingType)
+	fp := getFootprint(s.p, buildingType)
 	if def.Constraints != nil && def.Constraints.RoadDistanceMax != nil {
-		if nearestRoadDist(grid, r, c, fp.W, fp.H) > *def.Constraints.RoadDistanceMax {
+		if s.nearestRoadDist(r, c, fp.W, fp.H) > *def.Constraints.RoadDistanceMax {
 			return false
 		}
 	}
 	return true
 }
 
-func objectiveMetricsInWindow(grid Grid, p prepared, r, c, radius int) objectiveMetrics {
-	seen := make(map[int]struct{})
-	metrics := objectiveMetrics{}
-	for nr := maxInt(0, r-radius); nr <= minInt(len(grid)-1, r+radius); nr++ {
-		for nc := maxInt(0, c-radius); nc <= minInt(len(grid[0])-1, c+radius); nc++ {
-			cell := grid[nr][nc]
+func (s *optimizerState) isValidAnchor(key int) bool {
+	buildingType, ok := s.anchors[key]
+	if !ok {
+		return false
+	}
+	r, c := decodeAnchor(key)
+	return s.meetsRequirements(buildingType, r, c) && s.isActive(buildingType, r, c)
+}
+
+func (s *optimizerState) collectAnchors(minR, minC, maxR, maxC int) []int {
+	minR = maxInt(0, minR)
+	minC = maxInt(0, minC)
+	maxR = minInt(s.height-1, maxR)
+	maxC = minInt(s.width-1, maxC)
+	seen := map[int]struct{}{}
+	keys := make([]int, 0)
+	for r := minR; r <= maxR; r++ {
+		for c := minC; c <= maxC; c++ {
+			cell := s.grid[r][c]
 			if cell == nil || cell.Type == "road" {
 				continue
 			}
-			key := cell.Anchor[0]*10000 + cell.Anchor[1]
+			key := anchorKey(cell.Anchor[0], cell.Anchor[1])
 			if _, ok := seen[key]; ok {
 				continue
 			}
 			seen[key] = struct{}{}
-			if isActivePrepared(grid, p, cell.Type, cell.Anchor[0], cell.Anchor[1]) {
-				meta := p.metaByKey[cell.Type]
-				metrics.net += meta.netTarget
-				metrics.tiles += meta.fp.W * meta.fp.H
-			}
+			keys = append(keys, key)
 		}
 	}
-	return metrics
+	return keys
 }
 
-func stabilizeGrid(grid Grid, p prepared) bool {
-	changed := false
-	for {
-		toRemove := make([][2]int, 0)
-		seen := make(map[int]struct{})
-		for r := 0; r < len(grid); r++ {
-			for c := 0; c < len(grid[0]); c++ {
-				cell := grid[r][c]
-				if cell == nil || cell.Type == "road" {
-					continue
-				}
-				key := cell.Anchor[0]*10000 + cell.Anchor[1]
-				if _, ok := seen[key]; ok {
-					continue
-				}
-				seen[key] = struct{}{}
-				if !meetsRequirementsPrepared(grid, p, cell.Type, cell.Anchor[0], cell.Anchor[1]) ||
-					!isActivePrepared(grid, p, cell.Type, cell.Anchor[0], cell.Anchor[1]) {
-					toRemove = append(toRemove, cell.Anchor)
-				}
-			}
+func (s *optimizerState) enqueueAffected(queue []int, queued map[int]struct{}, r, c, w, h int) []int {
+	pad := s.p.maxRadius + maxInt(w, h)
+	keys := s.collectAnchors(r-pad, c-pad, r+h-1+pad, c+w-1+pad)
+	for _, key := range keys {
+		if _, ok := queued[key]; ok {
+			continue
 		}
-		if len(toRemove) == 0 {
-			return changed
+		queued[key] = struct{}{}
+		queue = append(queue, key)
+	}
+	return queue
+}
+
+func (s *optimizerState) stabilizeFrom(tx *trialTxn, seeds []int) {
+	queue := make([]int, 0, len(seeds))
+	queued := map[int]struct{}{}
+	for _, key := range seeds {
+		if _, ok := s.anchors[key]; !ok {
+			continue
 		}
-		changed = true
-		for _, anchor := range toRemove {
-			removeBuilding(grid, p, anchor[0], anchor[1])
+		if _, ok := queued[key]; ok {
+			continue
 		}
+		queued[key] = struct{}{}
+		queue = append(queue, key)
+	}
+	for len(queue) > 0 {
+		key := queue[len(queue)-1]
+		queue = queue[:len(queue)-1]
+		delete(queued, key)
+		buildingType, ok := s.anchors[key]
+		if !ok {
+			continue
+		}
+		if s.isValidAnchor(key) {
+			continue
+		}
+		r, c := decodeAnchor(key)
+		fp := getFootprint(s.p, buildingType)
+		s.removeAnchor(tx, key)
+		queue = s.enqueueAffected(queue, queued, r, c, fp.W, fp.H)
 	}
 }
 
-func stabilizedNeighborhoodScore(grid Grid, p prepared, r, c, radius int) float64 {
-	sim := cloneGrid(grid)
-	stabilizeGrid(sim, p)
-	return objectiveMetricsInWindow(sim, p, r, c, radius).Score()
+func (s *optimizerState) stabilizeAll(tx *trialTxn) {
+	seeds := make([]int, 0, len(s.anchors))
+	for key := range s.anchors {
+		seeds = append(seeds, key)
+	}
+	s.stabilizeFrom(tx, seeds)
 }
 
-func canPlaceOnEmpty(grid Grid, p prepared, buildingType string, r, c, width, height int) bool {
-	fp := getFootprint(p, buildingType)
-	if r+fp.H > height || c+fp.W > width {
+func (s *optimizerState) canPlaceOnEmpty(buildingType string, r, c int) bool {
+	fp := getFootprint(s.p, buildingType)
+	if r+fp.H > s.height || c+fp.W > s.width {
 		return false
 	}
 	for dr := 0; dr < fp.H; dr++ {
 		for dc := 0; dc < fp.W; dc++ {
-			if grid[r+dr][c+dc] != nil {
+			if s.grid[r+dr][c+dc] != nil {
 				return false
 			}
 		}
 	}
-	placeBuilding(grid, p, buildingType, r, c)
-	defer removeBuilding(grid, p, r, c)
-	if !meetsRequirementsPrepared(grid, p, buildingType, r, c) {
-		return false
-	}
-	return true
+	return s.meetsRequirements(buildingType, r, c) && s.isActive(buildingType, r, c)
 }
 
-func fillEmptyPlacements(grid Grid, p prepared, width, height int, buildingTypes []string) int {
+func (s *optimizerState) trialPlace(buildingType string, r, c int) (float64, bool) {
+	tx := s.beginTrial()
+	s.addBuilding(tx, buildingType, r, c)
+	fp := getFootprint(s.p, buildingType)
+	seeds := s.collectAnchors(r, c, r+fp.H-1, c+fp.W-1)
+	seeds = append(seeds, anchorKey(r, c))
+	s.stabilizeFrom(tx, seeds)
+	ok := s.anchors[anchorKey(r, c)] == buildingType
+	score := s.score()
+	tx.rollback(s)
+	return score, ok
+}
+
+func (s *optimizerState) commitPlace(buildingType string, r, c int) bool {
+	s.addBuilding(nil, buildingType, r, c)
+	fp := getFootprint(s.p, buildingType)
+	seeds := s.collectAnchors(r, c, r+fp.H-1, c+fp.W-1)
+	seeds = append(seeds, anchorKey(r, c))
+	s.stabilizeFrom(nil, seeds)
+	return s.anchors[anchorKey(r, c)] == buildingType
+}
+
+func (s *optimizerState) trialReplaceOne(key int, nextType string) (float64, bool) {
+	r, c := decodeAnchor(key)
+	tx := s.beginTrial()
+	s.removeAnchor(tx, key)
+	s.addBuilding(tx, nextType, r, c)
+	fp := getFootprint(s.p, nextType)
+	seeds := s.collectAnchors(r, c, r+fp.H-1, c+fp.W-1)
+	seeds = append(seeds, anchorKey(r, c))
+	s.stabilizeFrom(tx, seeds)
+	ok := s.anchors[key] == nextType
+	score := s.score()
+	tx.rollback(s)
+	return score, ok
+}
+
+func (s *optimizerState) commitReplaceOne(key int, nextType string) bool {
+	r, c := decodeAnchor(key)
+	s.removeAnchor(nil, key)
+	s.addBuilding(nil, nextType, r, c)
+	fp := getFootprint(s.p, nextType)
+	seeds := s.collectAnchors(r, c, r+fp.H-1, c+fp.W-1)
+	seeds = append(seeds, anchorKey(r, c))
+	s.stabilizeFrom(nil, seeds)
+	return s.anchors[key] == nextType
+}
+
+func (s *optimizerState) trialPromote(buildingType string, r, c int, footprintAnchors []int) (float64, bool) {
+	tx := s.beginTrial()
+	for _, key := range footprintAnchors {
+		s.removeAnchor(tx, key)
+	}
+	s.addBuilding(tx, buildingType, r, c)
+	fp := getFootprint(s.p, buildingType)
+	seeds := s.collectAnchors(r-s.p.maxRadius, c-s.p.maxRadius, r+fp.H-1+s.p.maxRadius, c+fp.W-1+s.p.maxRadius)
+	seeds = append(seeds, anchorKey(r, c))
+	s.stabilizeFrom(tx, seeds)
+	ok := s.anchors[anchorKey(r, c)] == buildingType
+	score := s.score()
+	tx.rollback(s)
+	return score, ok
+}
+
+func (s *optimizerState) commitPromote(buildingType string, r, c int, footprintAnchors []int) bool {
+	for _, key := range footprintAnchors {
+		s.removeAnchor(nil, key)
+	}
+	s.addBuilding(nil, buildingType, r, c)
+	fp := getFootprint(s.p, buildingType)
+	seeds := s.collectAnchors(r-s.p.maxRadius, c-s.p.maxRadius, r+fp.H-1+s.p.maxRadius, c+fp.W-1+s.p.maxRadius)
+	seeds = append(seeds, anchorKey(r, c))
+	s.stabilizeFrom(nil, seeds)
+	return s.anchors[anchorKey(r, c)] == buildingType
+}
+
+func (s *optimizerState) trialSwap(keyA, keyB int) (float64, bool) {
+	typeA, okA := s.anchors[keyA]
+	typeB, okB := s.anchors[keyB]
+	if !okA || !okB {
+		return s.score(), false
+	}
+	r1, c1 := decodeAnchor(keyA)
+	r2, c2 := decodeAnchor(keyB)
+	tx := s.beginTrial()
+	s.removeAnchor(tx, keyA)
+	s.removeAnchor(tx, keyB)
+	s.addBuilding(tx, typeB, r1, c1)
+	s.addBuilding(tx, typeA, r2, c2)
+	seeds := s.collectAnchors(minInt(r1, r2)-s.p.maxRadius, minInt(c1, c2)-s.p.maxRadius, maxInt(r1, r2)+s.p.maxRadius, maxInt(c1, c2)+s.p.maxRadius)
+	seeds = append(seeds, keyA, keyB)
+	s.stabilizeFrom(tx, seeds)
+	ok := s.anchors[keyA] == typeB && s.anchors[keyB] == typeA
+	score := s.score()
+	tx.rollback(s)
+	return score, ok
+}
+
+func (s *optimizerState) commitSwap(keyA, keyB int) bool {
+	typeA, okA := s.anchors[keyA]
+	typeB, okB := s.anchors[keyB]
+	if !okA || !okB {
+		return false
+	}
+	r1, c1 := decodeAnchor(keyA)
+	r2, c2 := decodeAnchor(keyB)
+	s.removeAnchor(nil, keyA)
+	s.removeAnchor(nil, keyB)
+	s.addBuilding(nil, typeB, r1, c1)
+	s.addBuilding(nil, typeA, r2, c2)
+	seeds := s.collectAnchors(minInt(r1, r2)-s.p.maxRadius, minInt(c1, c2)-s.p.maxRadius, maxInt(r1, r2)+s.p.maxRadius, maxInt(c1, c2)+s.p.maxRadius)
+	seeds = append(seeds, keyA, keyB)
+	s.stabilizeFrom(nil, seeds)
+	return s.anchors[keyA] == typeB && s.anchors[keyB] == typeA
+}
+
+func (s *optimizerState) fillEmptyPlacements(buildingTypes []string) int {
 	placements := 0
-	improved := true
-	for improved {
-		improved = false
-		for r := 0; r < height; r++ {
-			for c := 0; c < width; c++ {
-				if grid[r][c] != nil {
+	for {
+		improved := false
+		current := s.score()
+		for r := 0; r < s.height; r++ {
+			for c := 0; c < s.width; c++ {
+				if s.grid[r][c] != nil {
 					continue
 				}
 				bestType := ""
-				bestDelta := 0.0
+				bestScore := current
 				for _, buildingType := range buildingTypes {
-					if !canPlaceOnEmpty(grid, p, buildingType, r, c, width, height) {
+					if !s.canPlaceOnEmpty(buildingType, r, c) {
 						continue
 					}
-					fp := getFootprint(p, buildingType)
-					evalR := p.maxRadius + maxInt(fp.W, fp.H)
-					before := stabilizedNeighborhoodScore(grid, p, r, c, evalR)
-					placeBuilding(grid, p, buildingType, r, c)
-					after := stabilizedNeighborhoodScore(grid, p, r, c, evalR)
-					removeBuilding(grid, p, r, c)
-					delta := after - before
-					if delta > bestDelta+scoreEpsilon {
-						bestDelta = delta
+					score, ok := s.trialPlace(buildingType, r, c)
+					if ok && score > bestScore+scoreEpsilon {
+						bestScore = score
 						bestType = buildingType
 					}
 				}
 				if bestType == "" {
 					continue
 				}
-				placeBuilding(grid, p, bestType, r, c)
-				stabilizeGrid(grid, p)
-				placements++
-				improved = true
+				if s.commitPlace(bestType, r, c) {
+					placements++
+					improved = true
+					current = s.score()
+				}
 			}
 		}
-	}
-	return placements
-}
-
-func totalMetrics(grid Grid, p prepared, width, height int) objectiveMetrics {
-	seen := make(map[int]struct{})
-	metrics := objectiveMetrics{}
-	for r := 0; r < height; r++ {
-		for c := 0; c < width; c++ {
-			cell := grid[r][c]
-			if cell == nil || cell.Type == "road" {
-				continue
-			}
-			key := cell.Anchor[0]*10000 + cell.Anchor[1]
-			if _, ok := seen[key]; ok {
-				continue
-			}
-			seen[key] = struct{}{}
-			if isActivePrepared(grid, p, cell.Type, cell.Anchor[0], cell.Anchor[1]) {
-				meta := p.metaByKey[cell.Type]
-				metrics.net += meta.netTarget
-				metrics.tiles += meta.fp.W * meta.fp.H
-			}
+		if !improved {
+			return placements
 		}
 	}
-	return metrics
 }
 
-func stabilizedTotalMetrics(grid Grid, p prepared, width, height int) objectiveMetrics {
-	sim := cloneGrid(grid)
-	stabilizeGrid(sim, p)
-	return totalMetrics(sim, p, width, height)
-}
-
-func fillPositiveNetPlacements(grid Grid, p prepared, width, height int, buildingTypes []string) int {
+func (s *optimizerState) fillPositiveNetPlacements(buildingTypes []string) int {
 	placements := 0
-	improved := true
-	for improved {
-		improved = false
-		beforeMetrics := stabilizedTotalMetrics(grid, p, width, height)
-		for r := 0; r < height; r++ {
-			for c := 0; c < width; c++ {
-				if grid[r][c] != nil {
+	for {
+		improved := false
+		currentScore := s.score()
+		currentNet := s.metrics.net
+		for r := 0; r < s.height; r++ {
+			for c := 0; c < s.width; c++ {
+				if s.grid[r][c] != nil {
 					continue
 				}
 				bestType := ""
-				bestNetDelta := 0
-				bestScoreDelta := -1.0
+				bestNet := currentNet
+				bestScore := currentScore
 				for _, buildingType := range buildingTypes {
-					if p.metaByKey[buildingType].netTarget <= 0 || !canPlaceOnEmpty(grid, p, buildingType, r, c, width, height) {
+					if s.p.metaByKey[buildingType].netTarget <= 0 || !s.canPlaceOnEmpty(buildingType, r, c) {
 						continue
 					}
-					placeBuilding(grid, p, buildingType, r, c)
-					afterMetrics := stabilizedTotalMetrics(grid, p, width, height)
-					removeBuilding(grid, p, r, c)
-					netDelta := afterMetrics.net - beforeMetrics.net
-					scoreDelta := afterMetrics.Score() - beforeMetrics.Score()
-					if netDelta > bestNetDelta || (netDelta == bestNetDelta && scoreDelta > bestScoreDelta+scoreEpsilon) {
-						bestNetDelta = netDelta
-						bestScoreDelta = scoreDelta
+					tx := s.beginTrial()
+					s.addBuilding(tx, buildingType, r, c)
+					fp := getFootprint(s.p, buildingType)
+					seeds := s.collectAnchors(r, c, r+fp.H-1, c+fp.W-1)
+					seeds = append(seeds, anchorKey(r, c))
+					s.stabilizeFrom(tx, seeds)
+					if s.anchors[anchorKey(r, c)] != buildingType {
+						tx.rollback(s)
+						continue
+					}
+					nextNet := s.metrics.net
+					nextScore := s.score()
+					tx.rollback(s)
+					if nextNet > bestNet || (nextNet == bestNet && nextScore > bestScore+scoreEpsilon) {
+						bestNet = nextNet
+						bestScore = nextScore
 						bestType = buildingType
 					}
 				}
-				if bestType == "" || bestNetDelta <= 0 {
+				if bestType == "" || bestNet <= currentNet {
 					continue
 				}
-				placeBuilding(grid, p, bestType, r, c)
-				stabilizeGrid(grid, p)
-				beforeMetrics = stabilizedTotalMetrics(grid, p, width, height)
-				placements++
-				improved = true
+				if s.commitPlace(bestType, r, c) {
+					placements++
+					improved = true
+					currentNet = s.metrics.net
+					currentScore = s.score()
+				}
 			}
 		}
+		if !improved {
+			return placements
+		}
 	}
+}
+
+func IsActive(grid Grid, defs BuildingDefs, buildingType string, r, c int) bool {
+	p := prepare(defs)
+	return buildStateFromGrid(grid, p).isActive(buildingType, r, c)
+}
+
+func buildStateFromGrid(grid Grid, p prepared) *optimizerState {
+	state := newOptimizerState(len(grid[0]), len(grid), p)
+	state.grid = cloneGrid(grid)
+	for r := 0; r < len(grid); r++ {
+		for c := 0; c < len(grid[0]); c++ {
+			cell := grid[r][c]
+			if cell == nil || cell.Type == "road" || cell.Anchor != [2]int{r, c} {
+				continue
+			}
+			state.anchors[anchorKey(r, c)] = cell.Type
+			if state.typeAnchors[cell.Type] == nil {
+				state.typeAnchors[cell.Type] = map[int]struct{}{}
+			}
+			state.typeAnchors[cell.Type][anchorKey(r, c)] = struct{}{}
+			meta := p.metaByKey[cell.Type]
+			state.metrics.net += meta.netTarget
+			state.metrics.tiles += meta.fp.W * meta.fp.H
+		}
+	}
+	state.rebuildRoadDistances()
+	return state
+}
+
+func syncGridFromState(dst Grid, state *optimizerState) {
+	next := cloneGrid(state.grid)
+	for r := range dst {
+		copy(dst[r], next[r])
+	}
+}
+
+func placeBuilding(grid Grid, p prepared, buildingType string, r, c int) {
+	state := buildStateFromGrid(grid, p)
+	state.addBuilding(nil, buildingType, r, c)
+	syncGridFromState(grid, state)
+}
+
+func removeBuilding(grid Grid, p prepared, r, c int) {
+	state := buildStateFromGrid(grid, p)
+	state.removeAnchor(nil, anchorKey(r, c))
+	syncGridFromState(grid, state)
+}
+
+func stabilizeGrid(grid Grid, p prepared) bool {
+	state := buildStateFromGrid(grid, p)
+	before := len(state.anchors)
+	state.stabilizeAll(nil)
+	syncGridFromState(grid, state)
+	return len(state.anchors) != before
+}
+
+func canPlaceOnEmpty(grid Grid, p prepared, buildingType string, r, c, width, height int) bool {
+	return buildStateFromGrid(grid, p).canPlaceOnEmpty(buildingType, r, c)
+}
+
+func fillEmptyPlacements(grid Grid, p prepared, width, height int, buildingTypes []string) int {
+	state := buildStateFromGrid(grid, p)
+	placements := state.fillEmptyPlacements(buildingTypes)
+	syncGridFromState(grid, state)
 	return placements
 }
 
-func placeRoads(grid Grid, p prepared) {
-	minDist := int(^uint(0) >> 1)
-	for _, def := range p.defs {
-		if def.Constraints != nil && def.Constraints.RoadDistanceMax != nil && *def.Constraints.RoadDistanceMax < minDist {
-			minDist = *def.Constraints.RoadDistanceMax
-		}
-	}
-	if minDist == int(^uint(0)>>1) {
-		return
-	}
-	spacing := 2*minDist + 1
-	for r := minDist; r < len(grid); r += spacing {
-		for c := 0; c < len(grid[0]); c++ {
-			grid[r][c] = &GridCell{Type: "road", Anchor: [2]int{r, c}}
-		}
-	}
+func fillPositiveNetPlacements(grid Grid, p prepared, width, height int, buildingTypes []string) int {
+	state := buildStateFromGrid(grid, p)
+	placements := state.fillPositiveNetPlacements(buildingTypes)
+	syncGridFromState(grid, state)
+	return placements
 }
 
 func totalScore(grid Grid, p prepared, width, height int) float64 {
-	return stabilizedTotalMetrics(grid, p, width, height).Score()
+	return buildStateFromGrid(grid, p).score()
 }
 
 func Run(width, height int, defs BuildingDefs) (Result, error) {
@@ -520,7 +852,7 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 		return Result{}, err
 	}
 	p := prepare(normalized)
-	grid := makeGrid(width, height)
+	state := newOptimizerState(width, height, p)
 	logLines := []string{}
 	addLog := func(msg string) {
 		logLines = append(logLines, msg)
@@ -556,7 +888,7 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 	allTypes := append(append([]string{}, bigTypes...), types1x1...)
 
 	addLog("Phase 0: Roads")
-	placeRoads(grid, p)
+	state.placeRoads()
 
 	if len(noReq1x1) > 0 {
 		bestBase := noReq1x1[0]
@@ -568,17 +900,17 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 		))
 		for r := 0; r < height; r++ {
 			for c := 0; c < width; c++ {
-				if grid[r][c] == nil {
-					placeBuilding(grid, p, bestBase, r, c)
+				if state.grid[r][c] == nil {
+					state.addBuilding(nil, bestBase, r, c)
 				}
 			}
 		}
 	} else {
 		addLog("Phase 1: No eligible 1x1 base building found")
 	}
-	stabilizeGrid(grid, p)
+	state.stabilizeAll(nil)
 
-	addLog(fmt.Sprintf("  Base score: %s", formatScore(totalScore(grid, p, width, height))))
+	addLog(fmt.Sprintf("  Base score: %s", formatScore(state.score())))
 	addLog("Phase 2: Marginal upgrades (1x1 swaps + 2x2 promotions)")
 
 	pass := 0
@@ -587,9 +919,10 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 		improved = false
 		pass++
 
+		currentScore := state.score()
 		for r := 0; r < height; r++ {
 			for c := 0; c < width; c++ {
-				cell := grid[r][c]
+				cell := state.grid[r][c]
 				if cell == nil || cell.Type == "road" || cell.Anchor != [2]int{r, c} {
 					continue
 				}
@@ -597,44 +930,36 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 				if fp.W != 1 || fp.H != 1 {
 					continue
 				}
-
-				oldType := cell.Type
-				before := stabilizedNeighborhoodScore(grid, p, r, c, p.maxRadius)
-				bestDelta := 0.0
+				key := anchorKey(r, c)
 				bestType := ""
+				bestScore := currentScore
 				for _, nextType := range types1x1 {
-					if nextType == oldType {
+					if nextType == cell.Type {
 						continue
 					}
-					grid[r][c] = &GridCell{Type: nextType, Anchor: [2]int{r, c}}
-					if !meetsRequirementsPrepared(grid, p, nextType, r, c) {
-						continue
-					}
-					delta := stabilizedNeighborhoodScore(grid, p, r, c, p.maxRadius) - before
-					if delta > bestDelta+scoreEpsilon {
-						bestDelta = delta
+					score, ok := state.trialReplaceOne(key, nextType)
+					if ok && score > bestScore+scoreEpsilon {
+						bestScore = score
 						bestType = nextType
 					}
 				}
-				grid[r][c] = &GridCell{Type: oldType, Anchor: [2]int{r, c}}
-				if bestType != "" {
-					grid[r][c] = &GridCell{Type: bestType, Anchor: [2]int{r, c}}
-					stabilizeGrid(grid, p)
+				if bestType != "" && state.commitReplaceOne(key, bestType) {
 					improved = true
+					currentScore = state.score()
 				}
 			}
 		}
 
+		currentScore = state.score()
 		for _, buildingType := range bigTypes {
 			fp := getFootprint(p, buildingType)
 			for r := 0; r <= height-fp.H; r++ {
 				for c := 0; c <= width-fp.W; c++ {
+					footprintAnchors := make([]int, 0, fp.W*fp.H)
 					canReplace := true
-					saved := make([]*GridCell, 0, fp.W*fp.H)
 					for dr := 0; dr < fp.H && canReplace; dr++ {
 						for dc := 0; dc < fp.W && canReplace; dc++ {
-							cell := grid[r+dr][c+dc]
-							saved = append(saved, cell)
+							cell := state.grid[r+dr][c+dc]
 							if cell == nil {
 								continue
 							}
@@ -642,62 +967,39 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 								canReplace = false
 								continue
 							}
-							cellFp := getFootprint(p, cell.Type)
-							if cellFp.W != 1 || cellFp.H != 1 || cell.Anchor != [2]int{r + dr, c + dc} {
+							key := anchorKey(cell.Anchor[0], cell.Anchor[1])
+							if cell.Anchor != [2]int{r + dr, c + dc} {
 								canReplace = false
+								continue
 							}
+							if getFootprint(p, cell.Type) != (Footprint{W: 1, H: 1}) {
+								canReplace = false
+								continue
+							}
+							footprintAnchors = append(footprintAnchors, key)
 						}
 					}
 					if !canReplace {
 						continue
 					}
-
-					evalR := p.maxRadius + maxInt(fp.W, fp.H)
-					before := stabilizedNeighborhoodScore(grid, p, r, c, evalR)
-					for dr := 0; dr < fp.H; dr++ {
-						for dc := 0; dc < fp.W; dc++ {
-							grid[r+dr][c+dc] = nil
-						}
-					}
-					placeBuilding(grid, p, buildingType, r, c)
-					if !meetsRequirementsPrepared(grid, p, buildingType, r, c) {
-						index := 0
-						for dr := 0; dr < fp.H; dr++ {
-							for dc := 0; dc < fp.W; dc++ {
-								grid[r+dr][c+dc] = saved[index]
-								index++
-							}
-						}
-						continue
-					}
-					after := stabilizedNeighborhoodScore(grid, p, r, c, evalR)
-					if after > before+scoreEpsilon {
-						stabilizeGrid(grid, p)
+					score, ok := state.trialPromote(buildingType, r, c, footprintAnchors)
+					if ok && score > currentScore+scoreEpsilon && state.commitPromote(buildingType, r, c, footprintAnchors) {
 						improved = true
-						continue
-					}
-					index := 0
-					for dr := 0; dr < fp.H; dr++ {
-						for dc := 0; dc < fp.W; dc++ {
-							grid[r+dr][c+dc] = saved[index]
-							index++
-						}
+						currentScore = state.score()
 					}
 				}
 			}
 		}
 
-		filled := fillEmptyPlacements(grid, p, width, height, allTypes)
-		if filled > 0 {
+		if state.fillEmptyPlacements(allTypes) > 0 {
 			improved = true
 		}
-
 		if pass%3 == 0 {
-			addLog(fmt.Sprintf("  Pass %d: %s", pass, formatScore(totalScore(grid, p, width, height))))
+			addLog(fmt.Sprintf("  Pass %d: %s", pass, formatScore(state.score())))
 		}
 	}
 
-	addLog(fmt.Sprintf("  Converged after %d passes -> %s", pass, formatScore(totalScore(grid, p, width, height))))
+	addLog(fmt.Sprintf("  Converged after %d passes -> %s", pass, formatScore(state.score())))
 	addLog("Phase 3: Pairwise swaps")
 
 	swapCount := 0
@@ -706,47 +1008,36 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 	for swapImproved && swapRound < 6 {
 		swapImproved = false
 		swapRound++
+		currentScore := state.score()
 		for r1 := 0; r1 < height; r1++ {
 			for c1 := 0; c1 < width; c1++ {
-				a := grid[r1][c1]
-				if a == nil || a.Type == "road" || a.Anchor != [2]int{r1, c1} {
+				cellA := state.grid[r1][c1]
+				if cellA == nil || cellA.Type == "road" || cellA.Anchor != [2]int{r1, c1} {
 					continue
 				}
-				if getFootprint(p, a.Type).W != 1 {
+				if getFootprint(p, cellA.Type) != (Footprint{W: 1, H: 1}) {
 					continue
 				}
-				searchRadius := p.maxRadius
-				if searchRadius > 8 {
-					searchRadius = 8
-				}
+				keyA := anchorKey(r1, c1)
+				searchRadius := minInt(p.maxRadius, 8)
 				for r2 := maxInt(0, r1-searchRadius); r2 <= minInt(height-1, r1+searchRadius); r2++ {
 					for c2 := maxInt(0, c1-searchRadius); c2 <= minInt(width-1, c1+searchRadius); c2++ {
 						if r2 == r1 && c2 <= c1 {
 							continue
 						}
-						b := grid[r2][c2]
-						if b == nil || b.Type == "road" || b.Type == a.Type || b.Anchor != [2]int{r2, c2} {
+						cellB := state.grid[r2][c2]
+						if cellB == nil || cellB.Type == "road" || cellB.Anchor != [2]int{r2, c2} || cellB.Type == cellA.Type {
 							continue
 						}
-						if getFootprint(p, b.Type).W != 1 {
+						if getFootprint(p, cellB.Type) != (Footprint{W: 1, H: 1}) {
 							continue
 						}
-						evalR := p.maxRadius + maxInt(absInt(r2-r1), absInt(c2-c1))
-						mr := (r1 + r2) / 2
-						mc := (c1 + c2) / 2
-						before := stabilizedNeighborhoodScore(grid, p, mr, mc, evalR)
-						aType := a.Type
-						bType := b.Type
-						grid[r1][c1] = &GridCell{Type: bType, Anchor: [2]int{r1, c1}}
-						grid[r2][c2] = &GridCell{Type: aType, Anchor: [2]int{r2, c2}}
-						after := stabilizedNeighborhoodScore(grid, p, mr, mc, evalR)
-						if after > before+scoreEpsilon {
-							stabilizeGrid(grid, p)
+						keyB := anchorKey(r2, c2)
+						score, ok := state.trialSwap(keyA, keyB)
+						if ok && score > currentScore+scoreEpsilon && state.commitSwap(keyA, keyB) {
 							swapImproved = true
 							swapCount++
-						} else {
-							grid[r1][c1] = &GridCell{Type: aType, Anchor: [2]int{r1, c1}}
-							grid[r2][c2] = &GridCell{Type: bType, Anchor: [2]int{r2, c2}}
+							currentScore = state.score()
 						}
 					}
 				}
@@ -754,59 +1045,49 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 		}
 	}
 
-	addLog(fmt.Sprintf("  %d swaps -> %s", swapCount, formatScore(totalScore(grid, p, width, height))))
+	addLog(fmt.Sprintf("  %d swaps -> %s", swapCount, formatScore(state.score())))
 	addLog("Phase 4: Final cleanup")
 
 	finalReplacements := 0
+	currentScore := state.score()
 	for r := 0; r < height; r++ {
 		for c := 0; c < width; c++ {
-			cell := grid[r][c]
+			cell := state.grid[r][c]
 			if cell == nil || cell.Type == "road" || cell.Anchor != [2]int{r, c} {
 				continue
 			}
-			if getFootprint(p, cell.Type).W != 1 {
+			if getFootprint(p, cell.Type) != (Footprint{W: 1, H: 1}) {
 				continue
 			}
-			oldType := cell.Type
-			before := stabilizedNeighborhoodScore(grid, p, r, c, p.maxRadius)
-			bestDelta := 0.0
+			key := anchorKey(r, c)
 			bestType := ""
+			bestScore := currentScore
 			for _, nextType := range types1x1 {
-				if nextType == oldType {
+				if nextType == cell.Type {
 					continue
 				}
-				grid[r][c] = &GridCell{Type: nextType, Anchor: [2]int{r, c}}
-				if !meetsRequirementsPrepared(grid, p, nextType, r, c) {
-					continue
-				}
-				delta := stabilizedNeighborhoodScore(grid, p, r, c, p.maxRadius) - before
-				if delta > bestDelta+scoreEpsilon {
-					bestDelta = delta
+				score, ok := state.trialReplaceOne(key, nextType)
+				if ok && score > bestScore+scoreEpsilon {
 					bestType = nextType
+					bestScore = score
 				}
 			}
-			grid[r][c] = &GridCell{Type: oldType, Anchor: [2]int{r, c}}
-			if bestType != "" {
-				grid[r][c] = &GridCell{Type: bestType, Anchor: [2]int{r, c}}
-				stabilizeGrid(grid, p)
+			if bestType != "" && state.commitReplaceOne(key, bestType) {
 				finalReplacements++
+				currentScore = state.score()
 			}
 		}
 	}
 
-	refilled := fillEmptyPlacements(grid, p, width, height, allTypes)
-	stabilizeGrid(grid, p)
-	saturated := fillPositiveNetPlacements(grid, p, width, height, allTypes)
-	stabilizeGrid(grid, p)
-
-	score := totalScore(grid, p, width, height)
-	addLog(fmt.Sprintf("  %d final replacements, %d refills, %d saturations -> %s", finalReplacements, refilled, saturated, formatScore(score)))
+	refilled := state.fillEmptyPlacements(allTypes)
+	saturated := state.fillPositiveNetPlacements(allTypes)
+	addLog(fmt.Sprintf("  %d final replacements, %d refills, %d saturations -> %s", finalReplacements, refilled, saturated, formatScore(state.score())))
 	addLog("Done")
 
 	return Result{
-		Grid:  cloneGrid(grid),
+		Grid:  cloneGrid(state.grid),
 		Log:   append([]string(nil), logLines...),
-		Score: score,
+		Score: state.score(),
 	}, nil
 }
 

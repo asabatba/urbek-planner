@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createOptimizationJob, waitForOptimizationResult } from "./api";
 import { Btn, Lab, NI, Panel, Row } from "./components";
 import DEFAULT_DEFS from "./defs";
+import { assignInlineVars } from "./inline-vars";
+import { themeClass, vars } from "./theme.css";
 import type {
 	BuildingCount,
 	BuildingDefs,
@@ -9,9 +11,8 @@ import type {
 	HoveredCell,
 	Stats,
 } from "./types";
+import * as styles from "./UrbekOptimizer.css";
 import { getAllRes, getFootprint, makeColorMap } from "./view-model";
-
-const FONT = "'JetBrains Mono', 'Fira Code', 'Source Code Pro', monospace";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null;
@@ -154,46 +155,23 @@ export default function UrbekOptimizer() {
 		);
 	};
 
+	const gridVars = grid
+		? assignInlineVars({
+				[styles.cellAreaWidthVar]: `${grid[0].length * cellSize}px`,
+				[styles.cellAreaHeightVar]: `${grid.length * cellSize}px`,
+			})
+		: undefined;
+
 	return (
-		<div
-			style={{
-				fontFamily: FONT,
-				background: "#0c0f16",
-				color: "#c8cdd6",
-				minHeight: "100vh",
-				padding: 20,
-			}}
-		>
-			<div style={{ marginBottom: 14 }}>
-				<h1
-					style={{
-						fontSize: 18,
-						fontWeight: 800,
-						margin: 0,
-						color: "#e8e0d4",
-						letterSpacing: 2,
-					}}
-				>
-					URBEK LAYOUT OPTIMIZER
-				</h1>
-				<div style={{ fontSize: 9, color: "#4b5260", marginTop: 2 }}>
+		<div className={`${themeClass} ${styles.app}`}>
+			<div className={styles.header}>
+				<h1 className={styles.title}>URBEK LAYOUT OPTIMIZER</h1>
+				<div className={styles.subtitle}>
 					Go-backed optimization · Backend-derived activity and stats
 				</div>
 			</div>
 
-			<div
-				style={{
-					display: "flex",
-					gap: 8,
-					flexWrap: "wrap",
-					alignItems: "flex-end",
-					marginBottom: 12,
-					padding: "8px 12px",
-					borderRadius: 6,
-					background: "#141820",
-					border: "1px solid #1f2430",
-				}}
-			>
+			<div className={styles.controls}>
 				<Lab text="W">
 					<NI value={width} onChange={setWidth} min={1} max={48} />
 				</Lab>
@@ -221,7 +199,7 @@ export default function UrbekOptimizer() {
 					{showEditor ? "Hide" : "Edit"} JSON
 				</Btn>
 				{elapsed != null && (
-					<span style={{ fontSize: 9, color: "#4b5260" }}>
+					<span className={styles.elapsed}>
 						{elapsed < 1000
 							? `${elapsed.toFixed(0)}ms`
 							: `${(elapsed / 1000).toFixed(1)}s`}
@@ -234,44 +212,28 @@ export default function UrbekOptimizer() {
 					value={defsText}
 					onChange={(e) => setDefsText(e.target.value)}
 					placeholder="Paste JSON (buildable_in auto-stripped). Leave empty for defaults."
-					style={{
-						width: "100%",
-						height: 140,
-						fontFamily: FONT,
-						fontSize: 9,
-						background: "#141820",
-						color: "#c8cdd6",
-						border: "1px solid #1f2430",
-						borderRadius: 6,
-						padding: 8,
-						resize: "vertical",
-						boxSizing: "border-box",
-						marginBottom: 12,
-					}}
+					className={styles.textarea}
 				/>
 			)}
-			{error && (
-				<div style={{ color: "#ef4444", fontSize: 9, marginBottom: 8 }}>
-					Parse error: {error}
-				</div>
-			)}
+			{error && <div className={styles.errorText}>Parse error: {error}</div>}
 
-			<div style={{ display: "flex", gap: 14, flexWrap: "wrap" }}>
-				<div style={{ flexShrink: 0 }}>
+			<div className={styles.content}>
+				<div className={styles.gridColumn}>
 					{grid ? (
-						<div
-							style={{
-								position: "relative",
-								width: grid[0].length * cellSize,
-								height: grid.length * cellSize,
-								background: "#0a0d14",
-								borderRadius: 6,
-								overflow: "hidden",
-								border: "1px solid #1f2430",
-							}}
-						>
+						<div className={styles.gridBoard} style={gridVars}>
 							{grid.flatMap((row, r) =>
 								row.map((cell, c) => {
+									const cellVars = assignInlineVars({
+										[styles.cellLeftVar]: `${c * cellSize}px`,
+										[styles.cellTopVar]: `${r * cellSize}px`,
+										[styles.cellWidthVar]: `${cellSize - (cellSize > 10 ? 1 : 0)}px`,
+										[styles.cellHeightVar]: `${cellSize - (cellSize > 10 ? 1 : 0)}px`,
+										[styles.cellRadiusVar]: cellSize > 14 ? "2px" : "0px",
+										[styles.cellColorVar]: cell
+											? colorMap[cell.type] || "#e74c3c"
+											: vars.colors.emptyTile,
+									});
+
 									return (
 										<div
 											key={`${r}-${c}`}
@@ -283,55 +245,25 @@ export default function UrbekOptimizer() {
 												)
 											}
 											onMouseLeave={() => setHovered(null)}
-											style={{
-												position: "absolute",
-												left: c * cellSize,
-												top: r * cellSize,
-												width: cellSize - (cellSize > 10 ? 1 : 0),
-												height: cellSize - (cellSize > 10 ? 1 : 0),
-												background: cell
-													? colorMap[cell.type] || "#e74c3c"
-													: "#12151e",
-												borderRadius: cellSize > 14 ? 2 : 0,
-											}}
+											className={styles.gridCell}
+											style={cellVars}
 										/>
 									);
 								}),
 							)}
 						</div>
 					) : (
-						<div
-							style={{
-								width: 360,
-								height: 240,
-								display: "flex",
-								alignItems: "center",
-								justifyContent: "center",
-								background: "#0a0d14",
-								borderRadius: 6,
-								border: "1px solid #1f2430",
-								color: "#3a3f4b",
-								fontSize: 11,
-							}}
-						>
-							Press ▶ Optimize
-						</div>
+						<div className={styles.emptyState}>Press ▶ Optimize</div>
 					)}
 					{hovered && (
-						<div
-							style={{
-								marginTop: 4,
-								fontSize: 9,
-								color: "#555b68",
-								padding: "2px 6px",
-								background: "#141820",
-								borderRadius: 3,
-							}}
-						>
+						<div className={styles.hoveredInfo}>
 							({hovered.r},{hovered.c}){" "}
 							{hovered.type ? (
 								<span
-									style={{ color: colorMap[hovered.type], fontWeight: 700 }}
+									className={styles.hoveredType}
+									style={assignInlineVars({
+										[styles.dynamicColorVar]: colorMap[hovered.type],
+									})}
 								>
 									{hovered.type.replace(/_/g, " ")}
 								</span>
@@ -342,15 +274,9 @@ export default function UrbekOptimizer() {
 					)}
 				</div>
 
-				<div style={{ flex: 1, minWidth: 200, maxWidth: 320 }}>
+				<div className={styles.sidebar}>
 					<Panel title="Legend">
-						<div
-							style={{
-								display: "flex",
-								gap: 6,
-								marginBottom: 6,
-							}}
-						>
+						<div className={styles.actionsRow}>
 							<Btn
 								onClick={() => setDisabledTypes([])}
 								bg="#1f6f4a"
@@ -381,77 +307,44 @@ export default function UrbekOptimizer() {
 							return (
 								<div
 									key={type}
-									style={{
-										display: "flex",
-										alignItems: "center",
-										gap: 5,
-										marginBottom: 2,
-										fontSize: 9,
-										opacity: disabled ? 0.45 : 1,
-									}}
+									className={`${styles.legendRow} ${disabled ? styles.legendRowDisabled : ""}`}
 								>
 									<input
 										type="checkbox"
 										checked={!disabled}
 										onChange={() => toggleDisabledType(type)}
-										style={{ margin: 0 }}
+										className={styles.checkbox}
 									/>
 									<div
-										style={{
-											width: 10,
-											height: 10,
-											borderRadius: 2,
-											background: colorMap[type],
-											flexShrink: 0,
-										}}
+										className={styles.colorSwatch}
+										style={assignInlineVars({
+											[styles.dynamicColorVar]: colorMap[type],
+										})}
 									/>
-									<span style={{ color: "#e8e0d4", fontWeight: 600 }}>
+									<span className={styles.legendName}>
 										{type.replace(/_/g, " ")}
 									</span>
-									{disabled && (
-										<span style={{ color: "#ef4444", fontSize: 8 }}>off</span>
-									)}
+									{disabled && <span className={styles.legendOff}>off</span>}
 									{w > 1 && (
-										<span style={{ color: "#4b5260" }}>
+										<span className={styles.legendSize}>
 											{w}×{h}
 										</span>
 									)}
-									<span
-										style={{
-											color: "#4b5260",
-											marginLeft: "auto",
-											whiteSpace: "nowrap",
-										}}
-									>
-										{prod}
-									</span>
+									<span className={styles.legendProduction}>{prod}</span>
 									{nReqs > 0 && (
-										<span style={{ color: "#f59e0b", fontSize: 8 }}>
-											{nReqs}r
-										</span>
+										<span className={styles.legendRequirements}>{nReqs}r</span>
 									)}
 								</div>
 							);
 						})}
-						<div
-							style={{
-								display: "flex",
-								alignItems: "center",
-								gap: 5,
-								marginTop: 2,
-								fontSize: 9,
-							}}
-						>
+						<div className={styles.legendRow}>
 							<div
-								style={{
-									width: 10,
-									height: 10,
-									borderRadius: 2,
-									background: colorMap.road,
-									flexShrink: 0,
-								}}
+								className={styles.colorSwatch}
+								style={assignInlineVars({
+									[styles.dynamicColorVar]: colorMap.road,
+								})}
 							/>
-							<span style={{ color: "#4b5260" }}>road</span>
+							<span className={styles.roadLabel}>road</span>
 						</div>
 					</Panel>
 
@@ -464,45 +357,24 @@ export default function UrbekOptimizer() {
 							{stats.happiness > 0 && (
 								<Row l="Happiness" v={stats.happiness} clr="#fbbf24" />
 							)}
-							<div
-								style={{
-									borderTop: "1px solid #1f2430",
-									paddingTop: 4,
-									marginTop: 4,
-								}}
-							>
-								<div
-									style={{
-										fontSize: 8,
-										color: "#4b5260",
-										textTransform: "uppercase",
-										letterSpacing: 1,
-										marginBottom: 2,
-									}}
-								>
+							<div className={styles.resourceSection}>
+								<div className={styles.resourceHeader}>
 									Resource · Total (per tile)
 								</div>
 								{getAllRes(stats).map(({ key, net }) => (
-									<div
-										key={key}
-										style={{
-											display: "flex",
-											justifyContent: "space-between",
-											fontSize: 10,
-											marginBottom: 1,
-										}}
-									>
-										<span style={{ color: "#9ca3af" }}>{key}</span>
+									<div key={key} className={styles.statRow}>
+										<span className={styles.statKey}>{key}</span>
 										<span>
 											<span
-												style={{
-													color: net >= 0 ? "#22c55e" : "#ef4444",
-													fontWeight: 700,
-												}}
+												className={
+													net >= 0
+														? styles.netValue.positive
+														: styles.netValue.negative
+												}
 											>
 												{net}
 											</span>
-											<span style={{ color: "#4b5260", fontSize: 8 }}>
+											<span className={styles.perTile}>
 												{" "}
 												({(net / Math.max(1, usableTiles)).toFixed(1)}/t)
 											</span>
@@ -516,21 +388,18 @@ export default function UrbekOptimizer() {
 					{grid && (
 						<Panel title="Counts">
 							{counts.map(({ type, count, active }) => (
-								<div
-									key={type}
-									style={{
-										display: "flex",
-										justifyContent: "space-between",
-										fontSize: 9,
-										marginBottom: 1,
-									}}
-								>
-									<span style={{ color: colorMap[type] }}>
+								<div key={type} className={styles.legendRow}>
+									<span
+										className={styles.countsType}
+										style={assignInlineVars({
+											[styles.dynamicColorVar]: colorMap[type],
+										})}
+									>
 										{type.replace(/_/g, " ")}
 									</span>
 									<span>
-										<span style={{ color: "#22c55e" }}>{active}</span>
-										<span style={{ color: "#4b5260" }}>/{count}</span>
+										<span className={styles.countsActive}>{active}</span>
+										<span className={styles.countsTotal}>/{count}</span>
 									</span>
 								</div>
 							))}
@@ -539,26 +408,18 @@ export default function UrbekOptimizer() {
 
 					{logLines.length > 0 && (
 						<Panel title="Log">
-							<div
-								ref={logRef}
-								style={{
-									fontSize: 8,
-									maxHeight: 130,
-									overflowY: "auto",
-									lineHeight: 1.5,
-									color: "#4b5260",
-								}}
-							>
+							<div ref={logRef} className={styles.log}>
 								{logLines.map((line, i) => (
 									<div
 										key={i}
-										style={{
-											color: line.includes("✓")
-												? "#22c55e"
+										className={styles.logLine}
+										style={assignInlineVars({
+											[styles.dynamicColorVar]: line.includes("✓")
+												? vars.colors.success
 												: line.includes("->")
-													? "#e8e0d4"
-													: "#6b7280",
-										}}
+													? vars.colors.textStrong
+													: vars.colors.textDim,
+										})}
 									>
 										{line}
 									</div>

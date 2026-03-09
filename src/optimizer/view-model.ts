@@ -1,7 +1,4 @@
-import type {
-	BuildingDefs,
-	ResourceSummary,
-} from "./types";
+import type { BuildingDefs, ResourceSummary } from "./types";
 
 const PALETTE = [
 	"#d4a017",

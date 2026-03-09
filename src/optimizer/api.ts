@@ -48,7 +48,9 @@ export async function createOptimizationJob(
 	return parseJSON<OptimizeJobResponse>(response);
 }
 
-export async function getOptimizationJob(jobId: string): Promise<OptimizeJobState> {
+export async function getOptimizationJob(
+	jobId: string,
+): Promise<OptimizeJobState> {
 	const response = await fetch(`/api/optimize/jobs/${jobId}`);
 	return parseJSON<OptimizeJobState>(response);
 }

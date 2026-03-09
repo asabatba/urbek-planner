@@ -5,3 +5,5 @@ dist
 .codex-tmp
 server.exe
 .pnpm-store
+
+docs/

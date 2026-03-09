@@ -1,0 +1,263 @@
+import { createVar, style, styleVariants } from "@vanilla-extract/css";
+import { vars } from "./theme.css";
+
+export const cellAreaWidthVar = createVar();
+export const cellAreaHeightVar = createVar();
+export const cellLeftVar = createVar();
+export const cellTopVar = createVar();
+export const cellWidthVar = createVar();
+export const cellHeightVar = createVar();
+export const cellRadiusVar = createVar();
+export const cellColorVar = createVar();
+export const dynamicColorVar = createVar();
+
+export const app = style({
+	minHeight: "100vh",
+	padding: vars.space.page,
+	background: vars.colors.appBg,
+	color: vars.colors.text,
+	fontFamily: vars.fonts.mono,
+});
+
+export const header = style({
+	marginBottom: vars.space.xxxl,
+});
+
+export const title = style({
+	fontSize: vars.fontSizes.xl,
+	fontWeight: 800,
+	margin: 0,
+	color: vars.colors.textStrong,
+	letterSpacing: "2px",
+});
+
+export const subtitle = style({
+	fontSize: vars.fontSizes.sm,
+	color: vars.colors.textMuted,
+	marginTop: vars.space.xxs,
+});
+
+export const controls = style({
+	display: "flex",
+	gap: vars.space.lg,
+	flexWrap: "wrap",
+	alignItems: "flex-end",
+	marginBottom: vars.space.xxl,
+	padding: "8px 12px",
+	borderRadius: vars.radii.lg,
+	background: vars.colors.surface,
+	border: `1px solid ${vars.colors.border}`,
+});
+
+export const elapsed = style({
+	fontSize: vars.fontSizes.sm,
+	color: vars.colors.textMuted,
+});
+
+export const textarea = style({
+	width: "100%",
+	height: "140px",
+	fontFamily: vars.fonts.mono,
+	fontSize: vars.fontSizes.sm,
+	background: vars.colors.surface,
+	color: vars.colors.text,
+	border: `1px solid ${vars.colors.border}`,
+	borderRadius: vars.radii.lg,
+	padding: vars.space.lg,
+	resize: "vertical",
+	boxSizing: "border-box",
+	marginBottom: vars.space.xxl,
+});
+
+export const errorText = style({
+	color: vars.colors.error,
+	fontSize: vars.fontSizes.sm,
+	marginBottom: vars.space.lg,
+});
+
+export const content = style({
+	display: "flex",
+	gap: vars.space.xxxl,
+	flexWrap: "wrap",
+});
+
+export const gridColumn = style({
+	flexShrink: 0,
+});
+
+export const gridBoard = style({
+	position: "relative",
+	width: cellAreaWidthVar,
+	height: cellAreaHeightVar,
+	background: vars.colors.surfaceAlt,
+	borderRadius: vars.radii.lg,
+	overflow: "hidden",
+	border: `1px solid ${vars.colors.border}`,
+});
+
+export const gridCell = style({
+	position: "absolute",
+	left: cellLeftVar,
+	top: cellTopVar,
+	width: cellWidthVar,
+	height: cellHeightVar,
+	background: cellColorVar,
+	borderRadius: cellRadiusVar,
+});
+
+export const emptyState = style({
+	width: "360px",
+	height: "240px",
+	display: "flex",
+	alignItems: "center",
+	justifyContent: "center",
+	background: vars.colors.surfaceAlt,
+	borderRadius: vars.radii.lg,
+	border: `1px solid ${vars.colors.border}`,
+	color: vars.colors.placeholder,
+	fontSize: vars.fontSizes.lg,
+});
+
+export const hoveredInfo = style({
+	marginTop: vars.space.xs,
+	fontSize: vars.fontSizes.sm,
+	color: "#555b68",
+	padding: "2px 6px",
+	background: vars.colors.surface,
+	borderRadius: vars.radii.sm,
+});
+
+export const hoveredType = style({
+	color: dynamicColorVar,
+	fontWeight: 700,
+});
+
+export const sidebar = style({
+	flex: 1,
+	minWidth: "200px",
+	maxWidth: "320px",
+});
+
+export const actionsRow = style({
+	display: "flex",
+	gap: vars.space.md,
+	marginBottom: vars.space.md,
+});
+
+export const legendRow = style({
+	display: "flex",
+	alignItems: "center",
+	gap: vars.space.sm,
+	marginBottom: vars.space.xxs,
+	fontSize: vars.fontSizes.sm,
+});
+
+export const legendRowDisabled = style({
+	opacity: 0.45,
+});
+
+export const checkbox = style({
+	margin: 0,
+});
+
+export const colorSwatch = style({
+	width: "10px",
+	height: "10px",
+	borderRadius: "2px",
+	background: dynamicColorVar,
+	flexShrink: 0,
+});
+
+export const legendName = style({
+	color: vars.colors.textStrong,
+	fontWeight: 600,
+});
+
+export const legendOff = style({
+	color: vars.colors.error,
+	fontSize: vars.fontSizes.xs,
+});
+
+export const legendSize = style({
+	color: vars.colors.textMuted,
+});
+
+export const legendProduction = style({
+	color: vars.colors.textMuted,
+	marginLeft: "auto",
+	whiteSpace: "nowrap",
+});
+
+export const legendRequirements = style({
+	color: vars.colors.warn,
+	fontSize: vars.fontSizes.xs,
+});
+
+export const roadLabel = style({
+	color: vars.colors.textMuted,
+});
+
+export const resourceSection = style({
+	borderTop: `1px solid ${vars.colors.border}`,
+	paddingTop: vars.space.xs,
+	marginTop: vars.space.xs,
+});
+
+export const resourceHeader = style({
+	fontSize: vars.fontSizes.xs,
+	color: vars.colors.textMuted,
+	textTransform: "uppercase",
+	letterSpacing: "1px",
+	marginBottom: vars.space.xxs,
+});
+
+export const statRow = style({
+	display: "flex",
+	justifyContent: "space-between",
+	fontSize: vars.fontSizes.md,
+	marginBottom: vars.space.px,
+});
+
+export const statKey = style({
+	color: vars.colors.textFaint,
+});
+
+export const netValue = styleVariants({
+	positive: {
+		color: vars.colors.success,
+		fontWeight: 700,
+	},
+	negative: {
+		color: vars.colors.error,
+		fontWeight: 700,
+	},
+});
+
+export const perTile = style({
+	color: vars.colors.textMuted,
+	fontSize: vars.fontSizes.xs,
+});
+
+export const countsType = style({
+	color: dynamicColorVar,
+});
+
+export const countsActive = style({
+	color: vars.colors.success,
+});
+
+export const countsTotal = style({
+	color: vars.colors.textMuted,
+});
+
+export const log = style({
+	fontSize: vars.fontSizes.xs,
+	maxHeight: "130px",
+	overflowY: "auto",
+	lineHeight: 1.5,
+	color: vars.colors.textMuted,
+});
+
+export const logLine = style({
+	color: dynamicColorVar,
+});

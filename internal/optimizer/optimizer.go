@@ -47,18 +47,46 @@ type Grid [][]*GridCell
 type Result struct {
 	Grid  Grid     `json:"grid"`
 	Log   []string `json:"log"`
-	Score int      `json:"score"`
+	Score float64  `json:"score"`
+}
+
+type objectiveConfig struct {
+	PrimaryResource string
+}
+
+type objectiveMetrics struct {
+	net   int
+	tiles int
+}
+
+func (m objectiveMetrics) Score() float64 {
+	if m.tiles == 0 {
+		return 0
+	}
+	return float64(m.net) / float64(m.tiles)
 }
 
 type meta struct {
-	fp    Footprint
-	score int
+	fp        Footprint
+	netTarget int
+	objective float64
 }
 
 type prepared struct {
 	defs      BuildingDefs
 	metaByKey map[string]meta
 	maxRadius int
+	objective objectiveConfig
+}
+
+const scoreEpsilon = 1e-9
+
+func defaultObjective() objectiveConfig {
+	return objectiveConfig{PrimaryResource: "food"}
+}
+
+func formatScore(score float64) string {
+	return fmt.Sprintf("%.2f", score)
 }
 
 func normalizeDefs(raw BuildingDefs) (BuildingDefs, error) {
@@ -85,6 +113,7 @@ func normalizeDefs(raw BuildingDefs) (BuildingDefs, error) {
 }
 
 func prepare(defs BuildingDefs) prepared {
+	objective := defaultObjective()
 	metaByKey := make(map[string]meta, len(defs))
 	maxRadius := 1
 	for key, def := range defs {
@@ -92,11 +121,9 @@ func prepare(defs BuildingDefs) prepared {
 		if def.Footprint != nil {
 			fp = *def.Footprint
 		}
-		score := 0
-		for _, value := range def.Production {
-			score += value
-		}
-		metaByKey[key] = meta{fp: fp, score: score}
+		netTarget := def.Production[objective.PrimaryResource] - def.Consumption[objective.PrimaryResource]
+		objectiveValue := float64(netTarget) / float64(fp.W*fp.H)
+		metaByKey[key] = meta{fp: fp, netTarget: netTarget, objective: objectiveValue}
 		for _, req := range def.Requirements {
 			if req.Radius > maxRadius {
 				maxRadius = req.Radius
@@ -106,7 +133,7 @@ func prepare(defs BuildingDefs) prepared {
 			maxRadius = *def.Constraints.RoadDistanceMax
 		}
 	}
-	return prepared{defs: defs, metaByKey: metaByKey, maxRadius: maxRadius}
+	return prepared{defs: defs, metaByKey: metaByKey, maxRadius: maxRadius, objective: objective}
 }
 
 func getFootprint(p prepared, buildingType string) Footprint {
@@ -266,9 +293,9 @@ func isActivePrepared(grid Grid, p prepared, buildingType string, r, c int) bool
 	return true
 }
 
-func neighborhoodScore(grid Grid, p prepared, r, c, radius int) int {
+func objectiveMetricsInWindow(grid Grid, p prepared, r, c, radius int) objectiveMetrics {
 	seen := make(map[int]struct{})
-	score := 0
+	metrics := objectiveMetrics{}
 	for nr := maxInt(0, r-radius); nr <= minInt(len(grid)-1, r+radius); nr++ {
 		for nc := maxInt(0, c-radius); nc <= minInt(len(grid[0])-1, c+radius); nc++ {
 			cell := grid[nr][nc]
@@ -281,11 +308,13 @@ func neighborhoodScore(grid Grid, p prepared, r, c, radius int) int {
 			}
 			seen[key] = struct{}{}
 			if isActivePrepared(grid, p, cell.Type, cell.Anchor[0], cell.Anchor[1]) {
-				score += p.metaByKey[cell.Type].score
+				meta := p.metaByKey[cell.Type]
+				metrics.net += meta.netTarget
+				metrics.tiles += meta.fp.W * meta.fp.H
 			}
 		}
 	}
-	return score
+	return metrics
 }
 
 func stabilizeGrid(grid Grid, p prepared) bool {
@@ -320,10 +349,10 @@ func stabilizeGrid(grid Grid, p prepared) bool {
 	}
 }
 
-func stabilizedNeighborhoodScore(grid Grid, p prepared, r, c, radius int) int {
+func stabilizedNeighborhoodScore(grid Grid, p prepared, r, c, radius int) float64 {
 	sim := cloneGrid(grid)
 	stabilizeGrid(sim, p)
-	return neighborhoodScore(sim, p, r, c, radius)
+	return objectiveMetricsInWindow(sim, p, r, c, radius).Score()
 }
 
 func canPlaceOnEmpty(grid Grid, p prepared, buildingType string, r, c, width, height int) bool {
@@ -357,7 +386,7 @@ func fillEmptyPlacements(grid Grid, p prepared, width, height int, buildingTypes
 					continue
 				}
 				bestType := ""
-				bestDelta := 0
+				bestDelta := 0.0
 				for _, buildingType := range buildingTypes {
 					if !canPlaceOnEmpty(grid, p, buildingType, r, c, width, height) {
 						continue
@@ -369,7 +398,7 @@ func fillEmptyPlacements(grid Grid, p prepared, width, height int, buildingTypes
 					after := stabilizedNeighborhoodScore(grid, p, r, c, evalR)
 					removeBuilding(grid, p, r, c)
 					delta := after - before
-					if delta > bestDelta {
+					if delta > bestDelta+scoreEpsilon {
 						bestDelta = delta
 						bestType = buildingType
 					}
@@ -379,6 +408,79 @@ func fillEmptyPlacements(grid Grid, p prepared, width, height int, buildingTypes
 				}
 				placeBuilding(grid, p, bestType, r, c)
 				stabilizeGrid(grid, p)
+				placements++
+				improved = true
+			}
+		}
+	}
+	return placements
+}
+
+func totalMetrics(grid Grid, p prepared, width, height int) objectiveMetrics {
+	seen := make(map[int]struct{})
+	metrics := objectiveMetrics{}
+	for r := 0; r < height; r++ {
+		for c := 0; c < width; c++ {
+			cell := grid[r][c]
+			if cell == nil || cell.Type == "road" {
+				continue
+			}
+			key := cell.Anchor[0]*10000 + cell.Anchor[1]
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			if isActivePrepared(grid, p, cell.Type, cell.Anchor[0], cell.Anchor[1]) {
+				meta := p.metaByKey[cell.Type]
+				metrics.net += meta.netTarget
+				metrics.tiles += meta.fp.W * meta.fp.H
+			}
+		}
+	}
+	return metrics
+}
+
+func stabilizedTotalMetrics(grid Grid, p prepared, width, height int) objectiveMetrics {
+	sim := cloneGrid(grid)
+	stabilizeGrid(sim, p)
+	return totalMetrics(sim, p, width, height)
+}
+
+func fillPositiveNetPlacements(grid Grid, p prepared, width, height int, buildingTypes []string) int {
+	placements := 0
+	improved := true
+	for improved {
+		improved = false
+		beforeMetrics := stabilizedTotalMetrics(grid, p, width, height)
+		for r := 0; r < height; r++ {
+			for c := 0; c < width; c++ {
+				if grid[r][c] != nil {
+					continue
+				}
+				bestType := ""
+				bestNetDelta := 0
+				bestScoreDelta := -1.0
+				for _, buildingType := range buildingTypes {
+					if p.metaByKey[buildingType].netTarget <= 0 || !canPlaceOnEmpty(grid, p, buildingType, r, c, width, height) {
+						continue
+					}
+					placeBuilding(grid, p, buildingType, r, c)
+					afterMetrics := stabilizedTotalMetrics(grid, p, width, height)
+					removeBuilding(grid, p, r, c)
+					netDelta := afterMetrics.net - beforeMetrics.net
+					scoreDelta := afterMetrics.Score() - beforeMetrics.Score()
+					if netDelta > bestNetDelta || (netDelta == bestNetDelta && scoreDelta > bestScoreDelta+scoreEpsilon) {
+						bestNetDelta = netDelta
+						bestScoreDelta = scoreDelta
+						bestType = buildingType
+					}
+				}
+				if bestType == "" || bestNetDelta <= 0 {
+					continue
+				}
+				placeBuilding(grid, p, bestType, r, c)
+				stabilizeGrid(grid, p)
+				beforeMetrics = stabilizedTotalMetrics(grid, p, width, height)
 				placements++
 				improved = true
 			}
@@ -405,28 +507,8 @@ func placeRoads(grid Grid, p prepared) {
 	}
 }
 
-func totalScore(grid Grid, p prepared, width, height int) int {
-	sim := cloneGrid(grid)
-	stabilizeGrid(sim, p)
-	seen := make(map[int]struct{})
-	score := 0
-	for r := 0; r < height; r++ {
-		for c := 0; c < width; c++ {
-			cell := sim[r][c]
-			if cell == nil || cell.Type == "road" {
-				continue
-			}
-			key := cell.Anchor[0]*10000 + cell.Anchor[1]
-			if _, ok := seen[key]; ok {
-				continue
-			}
-			seen[key] = struct{}{}
-			if isActivePrepared(sim, p, cell.Type, cell.Anchor[0], cell.Anchor[1]) {
-				score += p.metaByKey[cell.Type].score
-			}
-		}
-	}
-	return score
+func totalScore(grid Grid, p prepared, width, height int) float64 {
+	return stabilizedTotalMetrics(grid, p, width, height).Score()
 }
 
 func Run(width, height int, defs BuildingDefs) (Result, error) {
@@ -466,7 +548,7 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 	}
 	sortByScore := func(items []string) {
 		sort.SliceStable(items, func(i, j int) bool {
-			return p.metaByKey[items[i]].score > p.metaByKey[items[j]].score
+			return p.metaByKey[items[i]].objective > p.metaByKey[items[j]].objective
 		})
 	}
 	sortByScore(noReq1x1)
@@ -478,7 +560,12 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 
 	if len(noReq1x1) > 0 {
 		bestBase := noReq1x1[0]
-		addLog(fmt.Sprintf("Phase 1: Fill base -> %s (%d prod)", bestBase, p.metaByKey[bestBase].score))
+		addLog(fmt.Sprintf(
+			"Phase 1: Fill base -> %s (%s net %s/tile)",
+			bestBase,
+			formatScore(float64(p.metaByKey[bestBase].netTarget)),
+			p.objective.PrimaryResource,
+		))
 		for r := 0; r < height; r++ {
 			for c := 0; c < width; c++ {
 				if grid[r][c] == nil {
@@ -491,7 +578,7 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 	}
 	stabilizeGrid(grid, p)
 
-	addLog(fmt.Sprintf("  Base score: %d", totalScore(grid, p, width, height)))
+	addLog(fmt.Sprintf("  Base score: %s", formatScore(totalScore(grid, p, width, height))))
 	addLog("Phase 2: Marginal upgrades (1x1 swaps + 2x2 promotions)")
 
 	pass := 0
@@ -513,7 +600,7 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 
 				oldType := cell.Type
 				before := stabilizedNeighborhoodScore(grid, p, r, c, p.maxRadius)
-				bestDelta := 0
+				bestDelta := 0.0
 				bestType := ""
 				for _, nextType := range types1x1 {
 					if nextType == oldType {
@@ -524,7 +611,7 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 						continue
 					}
 					delta := stabilizedNeighborhoodScore(grid, p, r, c, p.maxRadius) - before
-					if delta > bestDelta {
+					if delta > bestDelta+scoreEpsilon {
 						bestDelta = delta
 						bestType = nextType
 					}
@@ -584,7 +671,7 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 						continue
 					}
 					after := stabilizedNeighborhoodScore(grid, p, r, c, evalR)
-					if after > before {
+					if after > before+scoreEpsilon {
 						stabilizeGrid(grid, p)
 						improved = true
 						continue
@@ -606,11 +693,11 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 		}
 
 		if pass%3 == 0 {
-			addLog(fmt.Sprintf("  Pass %d: %d", pass, totalScore(grid, p, width, height)))
+			addLog(fmt.Sprintf("  Pass %d: %s", pass, formatScore(totalScore(grid, p, width, height))))
 		}
 	}
 
-	addLog(fmt.Sprintf("  Converged after %d passes -> %d", pass, totalScore(grid, p, width, height)))
+	addLog(fmt.Sprintf("  Converged after %d passes -> %s", pass, formatScore(totalScore(grid, p, width, height))))
 	addLog("Phase 3: Pairwise swaps")
 
 	swapCount := 0
@@ -653,7 +740,7 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 						grid[r1][c1] = &GridCell{Type: bType, Anchor: [2]int{r1, c1}}
 						grid[r2][c2] = &GridCell{Type: aType, Anchor: [2]int{r2, c2}}
 						after := stabilizedNeighborhoodScore(grid, p, mr, mc, evalR)
-						if after > before {
+						if after > before+scoreEpsilon {
 							stabilizeGrid(grid, p)
 							swapImproved = true
 							swapCount++
@@ -667,7 +754,7 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 		}
 	}
 
-	addLog(fmt.Sprintf("  %d swaps -> %d", swapCount, totalScore(grid, p, width, height)))
+	addLog(fmt.Sprintf("  %d swaps -> %s", swapCount, formatScore(totalScore(grid, p, width, height))))
 	addLog("Phase 4: Final cleanup")
 
 	finalReplacements := 0
@@ -682,7 +769,7 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 			}
 			oldType := cell.Type
 			before := stabilizedNeighborhoodScore(grid, p, r, c, p.maxRadius)
-			bestDelta := 0
+			bestDelta := 0.0
 			bestType := ""
 			for _, nextType := range types1x1 {
 				if nextType == oldType {
@@ -693,7 +780,7 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 					continue
 				}
 				delta := stabilizedNeighborhoodScore(grid, p, r, c, p.maxRadius) - before
-				if delta > bestDelta {
+				if delta > bestDelta+scoreEpsilon {
 					bestDelta = delta
 					bestType = nextType
 				}
@@ -709,9 +796,11 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 
 	refilled := fillEmptyPlacements(grid, p, width, height, allTypes)
 	stabilizeGrid(grid, p)
+	saturated := fillPositiveNetPlacements(grid, p, width, height, allTypes)
+	stabilizeGrid(grid, p)
 
 	score := totalScore(grid, p, width, height)
-	addLog(fmt.Sprintf("  %d final replacements, %d refills -> %d", finalReplacements, refilled, score))
+	addLog(fmt.Sprintf("  %d final replacements, %d refills, %d saturations -> %s", finalReplacements, refilled, saturated, formatScore(score)))
 	addLog("Done")
 
 	return Result{

@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
+	"math"
 	"testing"
 )
 
@@ -23,7 +24,7 @@ func loadDefaultDefs(t *testing.T) BuildingDefs {
 func resultHash(t *testing.T, result Result) string {
 	t.Helper()
 	payload, err := json.Marshal(struct {
-		Score int      `json:"score"`
+		Score float64  `json:"score"`
 		Log   []string `json:"log"`
 		Grid  Grid     `json:"grid"`
 	}{
@@ -36,6 +37,13 @@ func resultHash(t *testing.T, result Result) string {
 	}
 	sum := sha256.Sum256(payload)
 	return hex.EncodeToString(sum[:])
+}
+
+func assertFloatEqual(t *testing.T, got, want float64) {
+	t.Helper()
+	if math.Abs(got-want) > 1e-9 {
+		t.Fatalf("unexpected float: got %.12f want %.12f", got, want)
+	}
 }
 
 func TestIsActiveCountRequirement(t *testing.T) {
@@ -169,11 +177,102 @@ func TestFillEmptyPlacementsRefillsHoles(t *testing.T) {
 	}
 
 	refilled := fillEmptyPlacements(grid, p, 2, 1, []string{"boosted", "base", "support"})
-	if refilled != 2 {
-		t.Fatalf("expected both holes to be refilled, got %d", refilled)
+	if refilled != 1 {
+		t.Fatalf("expected only the profitable hole to be refilled, got %d", refilled)
 	}
-	if grid[0][0] == nil || grid[0][1] == nil {
-		t.Fatal("expected empty tiles to be refilled")
+	filledTiles := 0
+	for _, cell := range grid[0] {
+		if cell != nil {
+			filledTiles++
+		}
+	}
+	if filledTiles != 1 {
+		t.Fatal("expected exactly one tile to be refilled")
+	}
+}
+
+func TestTotalScoreUsesNetFoodPerOccupiedTile(t *testing.T) {
+	defs := BuildingDefs{
+		"farm": {
+			Production:  ResourceMap{"food": 14},
+			Consumption: ResourceMap{"food": 2},
+		},
+		"mill": {
+			Footprint:   &Footprint{W: 2, H: 1},
+			Production:  ResourceMap{"food": 30},
+			Consumption: ResourceMap{"food": 10},
+		},
+	}
+
+	p := prepare(defs)
+	grid := makeGrid(3, 1)
+	placeBuilding(grid, p, "farm", 0, 0)
+	placeBuilding(grid, p, "mill", 0, 1)
+
+	assertFloatEqual(t, totalScore(grid, p, 3, 1), 32.0/3.0)
+}
+
+func TestTotalScoreIgnoresRoadTilesAndInactiveBuildings(t *testing.T) {
+	dist := 1
+	defs := BuildingDefs{
+		"farm": {
+			Production:  ResourceMap{"food": 20},
+			Constraints: &BuildingConstraints{RoadDistanceMax: &dist},
+		},
+	}
+
+	p := prepare(defs)
+	grid := makeGrid(3, 1)
+	grid[0][0] = &GridCell{Type: "road", Anchor: [2]int{0, 0}}
+	placeBuilding(grid, p, "farm", 0, 1)
+	placeBuilding(grid, p, "farm", 0, 2)
+
+	assertFloatEqual(t, totalScore(grid, p, 3, 1), 20)
+}
+
+func TestRunPrefersHigherNetFoodPerTileOverRawProduction(t *testing.T) {
+	defs := BuildingDefs{
+		"farm": {Production: ResourceMap{"food": 20}},
+		"processor": {
+			Footprint:   &Footprint{W: 2, H: 2},
+			Production:  ResourceMap{"food": 200},
+			Consumption: ResourceMap{"food": 160},
+		},
+	}
+
+	result, err := Run(2, 2, defs)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	assertFloatEqual(t, result.Score, 20)
+	if result.Grid[0][0] == nil || result.Grid[0][0].Type != "farm" {
+		t.Fatal("expected farm layout to win on net food/tile")
+	}
+	if result.Grid[1][1] == nil || result.Grid[1][1].Type != "farm" {
+		t.Fatal("expected processor not to replace the full grid")
+	}
+}
+
+func TestFillPositiveNetPlacementsFillsProfitableHoles(t *testing.T) {
+	defs := BuildingDefs{
+		"premium": {
+			Production: ResourceMap{"food": 20},
+			Requirements: []BuildingRequirement{
+				{Type: "count", Target: "premium", Radius: 2, Operator: "=", Value: 0},
+			},
+		},
+		"shed": {Production: ResourceMap{"food": 1}},
+	}
+
+	p := prepare(defs)
+	grid := makeGrid(2, 1)
+	placeBuilding(grid, p, "premium", 0, 0)
+	if placed := fillPositiveNetPlacements(grid, p, 2, 1, []string{"premium", "shed"}); placed != 1 {
+		t.Fatalf("expected one profitable filler placement, got %d", placed)
+	}
+	if grid[0][1] == nil || grid[0][1].Type != "shed" {
+		t.Fatal("expected profitable empty tile to be filled")
 	}
 }
 
@@ -183,7 +282,7 @@ func TestRunParityFixtures(t *testing.T) {
 		name  string
 		w     int
 		h     int
-		score int
+		score float64
 		log   []string
 		hash  string
 	}{
@@ -191,39 +290,39 @@ func TestRunParityFixtures(t *testing.T) {
 			name:  "12x12",
 			w:     12,
 			h:     12,
-			score: 3840,
+			score: 32,
 			log: []string{
 				"Phase 0: Roads",
-				"Phase 1: Fill base -> red_orchard (32 prod)",
-				"  Base score: 3840",
+				"Phase 1: Fill base -> red_orchard (32.00 net food/tile)",
+				"  Base score: 32.00",
 				"Phase 2: Marginal upgrades (1x1 swaps + 2x2 promotions)",
-				"  Converged after 1 passes -> 3840",
+				"  Converged after 1 passes -> 32.00",
 				"Phase 3: Pairwise swaps",
-				"  0 swaps -> 3840",
+				"  0 swaps -> 32.00",
 				"Phase 4: Final cleanup",
-				"  0 final replacements, 0 refills -> 3840",
+				"  0 final replacements, 0 refills, 0 saturations -> 32.00",
 				"Done",
 			},
-			hash: "61e3ece731336e80c50046256573582b7a9d91385d92a3e3c5f3a80091ee2f29",
+			hash: "72a71789ed747076c4a25d4de75fabc2d3e8f3102e7560a13f34f231bc015d79",
 		},
 		{
 			name:  "16x16",
 			w:     16,
 			h:     16,
-			score: 7168,
+			score: 32,
 			log: []string{
 				"Phase 0: Roads",
-				"Phase 1: Fill base -> red_orchard (32 prod)",
-				"  Base score: 7168",
+				"Phase 1: Fill base -> red_orchard (32.00 net food/tile)",
+				"  Base score: 32.00",
 				"Phase 2: Marginal upgrades (1x1 swaps + 2x2 promotions)",
-				"  Converged after 1 passes -> 7168",
+				"  Converged after 1 passes -> 32.00",
 				"Phase 3: Pairwise swaps",
-				"  0 swaps -> 7168",
+				"  0 swaps -> 32.00",
 				"Phase 4: Final cleanup",
-				"  0 final replacements, 0 refills -> 7168",
+				"  0 final replacements, 0 refills, 0 saturations -> 32.00",
 				"Done",
 			},
-			hash: "c42e2d72aa6f0400ff914e849c942cec4acce94a84ebb1de908317cb2dba0c4a",
+			hash: "a6cc2386936834fd982641493a6cb0515533601ca8414c4a94bfa16c5fc5918a",
 		},
 	}
 
@@ -234,9 +333,7 @@ func TestRunParityFixtures(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if result.Score != tc.score {
-				t.Fatalf("unexpected score: %d", result.Score)
-			}
+			assertFloatEqual(t, result.Score, tc.score)
 			if len(result.Log) != len(tc.log) {
 				t.Fatalf("unexpected log length: %d", len(result.Log))
 			}

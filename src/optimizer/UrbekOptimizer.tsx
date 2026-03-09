@@ -2,14 +2,15 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createOptimizationJob, waitForOptimizationResult } from "./api";
 import { Btn, Lab, NI, Panel, Row } from "./components";
 import DEFAULT_DEFS from "./defs";
-import { getFp, isActive } from "./engine";
-import type { BuildingDefs, Grid, HoveredCell, Stats } from "./types";
-import {
-	computeStats,
-	getAllRes,
-	getBuildingCounts,
-	makeColorMap,
-} from "./view-model";
+import type {
+	BuildingDefs,
+	BuildingState,
+	BuildingCount,
+	Grid,
+	HoveredCell,
+	Stats,
+} from "./types";
+import { getAllRes, getFootprint, makeColorMap } from "./view-model";
 
 const FONT = "'JetBrains Mono', 'Fira Code', 'Source Code Pro', monospace";
 
@@ -38,6 +39,8 @@ export default function UrbekOptimizer() {
 	const [height, setHeight] = useState(15);
 	const [grid, setGrid] = useState<Grid | null>(null);
 	const [stats, setStats] = useState<Stats | null>(null);
+	const [counts, setCounts] = useState<BuildingCount[]>([]);
+	const [buildingStates, setBuildingStates] = useState<BuildingState[]>([]);
 	const [running, setRunning] = useState(false);
 	const [logLines, setLogLines] = useState<string[]>([]);
 	const [hovered, setHovered] = useState<HoveredCell | null>(null);
@@ -68,6 +71,13 @@ export default function UrbekOptimizer() {
 	}, [defsText]);
 
 	const colorMap = useMemo(() => makeColorMap(defs), [defs]);
+	const buildingStateMap = useMemo(() => {
+		const map = new Map<number, BuildingState>();
+		for (const state of buildingStates) {
+			map.set(state.anchor[0] * 10000 + state.anchor[1], state);
+		}
+		return map;
+	}, [buildingStates]);
 
 	useEffect(() => {
 		if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
@@ -97,13 +107,17 @@ export default function UrbekOptimizer() {
 			}
 			setGrid(state.result.grid);
 			setLogLines(state.result.log);
-			setStats(computeStats(state.result.grid, defs));
+			setStats(state.result.stats);
+			setCounts(state.result.counts);
+			setBuildingStates(state.result.buildingStates);
 			setElapsed(performance.now() - startedAt);
 		} catch (e) {
 			setError(e instanceof Error ? e.message : "Unknown optimization error");
 			setLogLines([]);
 			setGrid(null);
 			setStats(null);
+			setCounts([]);
+			setBuildingStates([]);
 			setElapsed(null);
 		} finally {
 			setRunning(false);
@@ -123,37 +137,19 @@ export default function UrbekOptimizer() {
 
 	const inactiveSet = useMemo<Set<number>>(() => {
 		if (!grid || !showInactive) return new Set();
-		const s = new Set<number>();
-		const seen = new Set<number>();
-		for (let r = 0; r < grid.length; r++) {
-			for (let c = 0; c < grid[0].length; c++) {
-				const cell = grid[r][c];
-				if (!cell || cell.type === "road") continue;
-				const key = cell.anchor[0] * 10000 + cell.anchor[1];
-				if (seen.has(key)) continue;
-				seen.add(key);
-				if (!isActive(grid, defs, cell.type, cell.anchor[0], cell.anchor[1])) {
-					const { w, h } = getFp(defs, cell.type);
-					for (let dr = 0; dr < h; dr++) {
-						for (let dc = 0; dc < w; dc++) {
-							s.add((cell.anchor[0] + dr) * 10000 + cell.anchor[1] + dc);
-						}
-					}
+		const set = new Set<number>();
+		for (const state of buildingStates) {
+			if (state.active) continue;
+			for (let dr = 0; dr < state.footprint.h; dr++) {
+				for (let dc = 0; dc < state.footprint.w; dc++) {
+					set.add((state.anchor[0] + dr) * 10000 + state.anchor[1] + dc);
 				}
 			}
 		}
-		return s;
-	}, [grid, defs, showInactive]);
+		return set;
+	}, [buildingStates, grid, showInactive]);
 
-	const usableTiles = grid
-		? (() => {
-				let t = 0;
-				for (const row of grid) {
-					for (const c of row) if (c && c.type !== "road") t++;
-				}
-				return t;
-			})()
-		: 0;
+	const usableTiles = stats?.tiles ?? 0;
 
 	return (
 		<div
@@ -178,8 +174,7 @@ export default function UrbekOptimizer() {
 					URBEK LAYOUT OPTIMIZER
 				</h1>
 				<div style={{ fontSize: 9, color: "#4b5260", marginTop: 2 }}>
-					Maximizes total production · Activation-aware marginal scoring ·
-					Multi-phase
+					Go-backed optimization · Backend-derived activity and stats
 				</div>
 			</div>
 
@@ -209,6 +204,8 @@ export default function UrbekOptimizer() {
 					onClick={() => {
 						setGrid(null);
 						setStats(null);
+						setCounts([]);
+						setBuildingStates([]);
 						setLogLines([]);
 						setElapsed(null);
 						setError(null);
@@ -347,14 +344,9 @@ export default function UrbekOptimizer() {
 								>
 									{hovered.type.replace(/_/g, " ")}
 									{hovered.type !== "road" &&
-										grid &&
-										(isActive(
-											grid,
-											defs,
-											hovered.type,
-											hovered.anchor[0],
-											hovered.anchor[1],
-										)
+										(buildingStateMap.get(
+											hovered.anchor[0] * 10000 + hovered.anchor[1],
+										)?.active
 											? " ✓"
 											: " ✗")}
 								</span>
@@ -367,20 +359,20 @@ export default function UrbekOptimizer() {
 
 				<div style={{ flex: 1, minWidth: 200, maxWidth: 320 }}>
 					<Panel title="Legend">
-						{Object.keys(defs).map((t) => {
-							const def = defs[t];
-							const { w, h } = getFp(defs, t);
+						{Object.keys(defs).map((type) => {
+							const def = defs[type];
+							const { w, h } = getFootprint(defs, type);
 							const prod = def.production
 								? Object.entries(def.production)
 										.map(([k, v]) => `+${v} ${k}`)
 										.join(", ")
 								: "—";
 							const nReqs = (def.requirements || []).filter(
-								(r) => r.type === "count",
+								(req) => req.type === "count",
 							).length;
 							return (
 								<div
-									key={t}
+									key={type}
 									style={{
 										display: "flex",
 										alignItems: "center",
@@ -394,12 +386,12 @@ export default function UrbekOptimizer() {
 											width: 10,
 											height: 10,
 											borderRadius: 2,
-											background: colorMap[t],
+											background: colorMap[type],
 											flexShrink: 0,
 										}}
 									/>
 									<span style={{ color: "#e8e0d4", fontWeight: 600 }}>
-										{t.replace(/_/g, " ")}
+										{type.replace(/_/g, " ")}
 									</span>
 									{w > 1 && (
 										<span style={{ color: "#4b5260" }}>
@@ -510,7 +502,7 @@ export default function UrbekOptimizer() {
 
 					{grid && (
 						<Panel title="Counts">
-							{getBuildingCounts(grid, defs).map(({ type, count, active }) => (
+							{counts.map(({ type, count, active }) => (
 								<div
 									key={type}
 									style={{
@@ -544,18 +536,18 @@ export default function UrbekOptimizer() {
 									color: "#4b5260",
 								}}
 							>
-								{logLines.map((l, i) => (
+								{logLines.map((line, i) => (
 									<div
 										key={i}
 										style={{
-											color: l.includes("✓")
+											color: line.includes("✓")
 												? "#22c55e"
-												: l.includes("->")
+												: line.includes("->")
 													? "#e8e0d4"
 													: "#6b7280",
 										}}
 									>
-										{l}
+										{line}
 									</div>
 								))}
 							</div>

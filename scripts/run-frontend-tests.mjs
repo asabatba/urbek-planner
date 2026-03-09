@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 
 const api = await import("../src/optimizer/api.ts");
-const engine = await import("../src/optimizer/engine.ts");
 
 async function testCreateOptimizationJob() {
 	const calls = [];
@@ -45,7 +44,31 @@ async function testWaitForOptimizationResult() {
 				: {
 						jobId: "abc",
 						status: "completed",
-						result: { grid: [], log: [], score: 1 },
+						result: {
+							grid: [],
+							log: [],
+							score: 1,
+							stats: {
+								production: { food: 10 },
+								consumption: {},
+								storage: {},
+								residents: 0,
+								happiness: 0,
+								active: 1,
+								inactive: 0,
+								tiles: 1,
+								roadTiles: 0,
+							},
+							counts: [{ type: "farm", count: 1, active: 1 }],
+							buildingStates: [
+								{
+									type: "farm",
+									anchor: [0, 0],
+									footprint: { w: 1, h: 1 },
+									active: true,
+								},
+							],
+						},
 					};
 		return new Response(JSON.stringify(payload), {
 			status: 200,
@@ -56,57 +79,12 @@ async function testWaitForOptimizationResult() {
 	const result = await api.waitForOptimizationResult("abc", { intervalMs: 1 });
 	assert.equal(result.status, "completed");
 	assert.equal(result.result?.score, 1);
-}
-
-function testRunOptimizerUsesNetFoodPerTile() {
-	const defs = {
-		farm: { production: { food: 20 } },
-		processor: {
-			footprint: { w: 2, h: 2 },
-			production: { food: 200 },
-			consumption: { food: 160 },
-		},
-	};
-
-	const result = engine.runOptimizer(2, 2, defs);
-	assert.equal(result.score, 20);
-	assert.equal(result.grid[0][0]?.type, "farm");
-	assert.equal(result.grid[1][1]?.type, "farm");
-}
-
-function testRunOptimizerScoreUsesNetFoodAndOccupiedTiles() {
-	const defs = {
-		mill: {
-			footprint: { w: 2, h: 1 },
-			production: { food: 30 },
-			consumption: { food: 10 },
-		},
-	};
-
-	const result = engine.runOptimizer(2, 1, defs);
-	assert.equal(result.score, 10);
-}
-
-function testRunOptimizerFillsProfitableEmptyTiles() {
-	const defs = {
-		premium: {
-			production: { food: 20 },
-			requirements: [
-				{ type: "count", target: "premium", radius: 2, operator: "=", value: 0 },
-			],
-		},
-		shed: { production: { food: 1 } },
-	};
-
-	const result = engine.runOptimizer(2, 1, defs);
-	assert.equal(result.grid[0][0]?.type, "premium");
-	assert.equal(result.grid[0][1]?.type, "shed");
+	assert.equal(result.result?.stats.active, 1);
+	assert.equal(result.result?.counts[0]?.type, "farm");
+	assert.equal(result.result?.buildingStates[0]?.footprint.w, 1);
 }
 
 await testCreateOptimizationJob();
 await testGetOptimizationJob();
 await testWaitForOptimizationResult();
-testRunOptimizerUsesNetFoodPerTile();
-testRunOptimizerScoreUsesNetFoodAndOccupiedTiles();
-testRunOptimizerFillsProfitableEmptyTiles();
 console.log("frontend tests passed");

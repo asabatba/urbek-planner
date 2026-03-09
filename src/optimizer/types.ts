@@ -66,6 +66,13 @@ export type BuildingCount = {
 	active: number;
 };
 
+export type BuildingState = {
+	type: string;
+	anchor: [number, number];
+	footprint: Footprint;
+	active: boolean;
+};
+
 export type ResourceSummary = {
 	key: string;
 	prod: number;
@@ -77,6 +84,9 @@ export type OptimizerResult = {
 	grid: Grid;
 	log: string[];
 	score: number;
+	stats: Stats;
+	counts: BuildingCount[];
+	buildingStates: BuildingState[];
 };
 
 export type HoveredCell =

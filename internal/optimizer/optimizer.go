@@ -45,10 +45,38 @@ type GridCell struct {
 
 type Grid [][]*GridCell
 
+type ResultStats struct {
+	Production  ResourceMap `json:"production"`
+	Consumption ResourceMap `json:"consumption"`
+	Storage     ResourceMap `json:"storage"`
+	Residents   int         `json:"residents"`
+	Happiness   int         `json:"happiness"`
+	Active      int         `json:"active"`
+	Inactive    int         `json:"inactive"`
+	Tiles       int         `json:"tiles"`
+	RoadTiles   int         `json:"roadTiles"`
+}
+
+type ResultCount struct {
+	Type   string `json:"type"`
+	Count  int    `json:"count"`
+	Active int    `json:"active"`
+}
+
+type BuildingState struct {
+	Type      string    `json:"type"`
+	Anchor    [2]int    `json:"anchor"`
+	Footprint Footprint `json:"footprint"`
+	Active    bool      `json:"active"`
+}
+
 type Result struct {
-	Grid  Grid     `json:"grid"`
-	Log   []string `json:"log"`
-	Score float64  `json:"score"`
+	Grid           Grid            `json:"grid"`
+	Log            []string        `json:"log"`
+	Score          float64         `json:"score"`
+	Stats          ResultStats     `json:"stats"`
+	Counts         []ResultCount   `json:"counts"`
+	BuildingStates []BuildingState `json:"buildingStates"`
 }
 
 type objectiveConfig struct {
@@ -843,6 +871,102 @@ func totalScore(grid Grid, p prepared, width, height int) float64 {
 	return buildStateFromGrid(grid, p).score()
 }
 
+func copyResourceMap(src ResourceMap) ResourceMap {
+	dst := make(ResourceMap, len(src))
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
+}
+
+func buildResultMetadata(grid Grid, p prepared, width, height int) (ResultStats, []ResultCount, []BuildingState) {
+	state := buildStateFromGrid(grid, p)
+	stats := ResultStats{
+		Production:  ResourceMap{},
+		Consumption: ResourceMap{},
+		Storage:     ResourceMap{},
+	}
+	counts := map[string]*ResultCount{}
+	buildingStates := make([]BuildingState, 0)
+	anchors := make([][2]int, 0)
+
+	for r := 0; r < height; r++ {
+		for c := 0; c < width; c++ {
+			cell := grid[r][c]
+			if cell != nil && cell.Type == "road" {
+				stats.RoadTiles++
+			}
+			if cell == nil || cell.Type == "road" || cell.Anchor != [2]int{r, c} {
+				continue
+			}
+			anchors = append(anchors, [2]int{r, c})
+		}
+	}
+	sort.Slice(anchors, func(i, j int) bool {
+		if anchors[i][0] == anchors[j][0] {
+			return anchors[i][1] < anchors[j][1]
+		}
+		return anchors[i][0] < anchors[j][0]
+	})
+
+	for _, anchor := range anchors {
+		r, c := anchor[0], anchor[1]
+		buildingType := grid[r][c].Type
+		def := p.defs[buildingType]
+		fp := getFootprint(p, buildingType)
+		active := state.isValidAnchor(anchorKey(r, c))
+
+		stats.Tiles++
+		count := counts[buildingType]
+		if count == nil {
+			count = &ResultCount{Type: buildingType}
+			counts[buildingType] = count
+		}
+		count.Count++
+
+		if active {
+			stats.Active++
+			count.Active++
+			for k, v := range def.Production {
+				stats.Production[k] += v
+			}
+			for k, v := range def.Consumption {
+				stats.Consumption[k] += v
+			}
+			for k, v := range def.Storage {
+				stats.Storage[k] += v
+			}
+			stats.Residents += def.Residents
+			stats.Happiness += def.Happiness
+		} else {
+			stats.Inactive++
+		}
+
+		buildingStates = append(buildingStates, BuildingState{
+			Type:      buildingType,
+			Anchor:    [2]int{r, c},
+			Footprint: fp,
+			Active:    active,
+		})
+	}
+
+	countList := make([]ResultCount, 0, len(counts))
+	for _, count := range counts {
+		countList = append(countList, *count)
+	}
+	sort.Slice(countList, func(i, j int) bool {
+		if countList[i].Count == countList[j].Count {
+			return countList[i].Type < countList[j].Type
+		}
+		return countList[i].Count > countList[j].Count
+	})
+
+	stats.Production = copyResourceMap(stats.Production)
+	stats.Consumption = copyResourceMap(stats.Consumption)
+	stats.Storage = copyResourceMap(stats.Storage)
+	return stats, countList, buildingStates
+}
+
 func Run(width, height int, defs BuildingDefs) (Result, error) {
 	if width < 1 || height < 1 {
 		return Result{}, fmt.Errorf("width and height must be at least 1")
@@ -1084,10 +1208,15 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 	addLog(fmt.Sprintf("  %d final replacements, %d refills, %d saturations -> %s", finalReplacements, refilled, saturated, formatScore(state.score())))
 	addLog("Done")
 
+	stats, counts, buildingStates := buildResultMetadata(state.grid, p, width, height)
+
 	return Result{
-		Grid:  cloneGrid(state.grid),
-		Log:   append([]string(nil), logLines...),
-		Score: state.score(),
+		Grid:           cloneGrid(state.grid),
+		Log:            append([]string(nil), logLines...),
+		Score:          state.score(),
+		Stats:          stats,
+		Counts:         counts,
+		BuildingStates: buildingStates,
 	}, nil
 }
 

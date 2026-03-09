@@ -276,6 +276,29 @@ func TestFillPositiveNetPlacementsFillsProfitableHoles(t *testing.T) {
 	}
 }
 
+func TestRunIncludesFrontendMetadata(t *testing.T) {
+	defs := BuildingDefs{
+		"farm": {Production: ResourceMap{"food": 20}},
+	}
+
+	result, err := Run(2, 1, defs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Stats.Active != 2 || result.Stats.Inactive != 0 {
+		t.Fatalf("unexpected stats: %+v", result.Stats)
+	}
+	if len(result.Counts) != 1 || result.Counts[0].Type != "farm" || result.Counts[0].Count != 2 {
+		t.Fatalf("unexpected counts: %+v", result.Counts)
+	}
+	if len(result.BuildingStates) != 2 {
+		t.Fatalf("unexpected building state count: %d", len(result.BuildingStates))
+	}
+	if !result.BuildingStates[0].Active || result.BuildingStates[0].Footprint != (Footprint{W: 1, H: 1}) {
+		t.Fatalf("unexpected building state: %+v", result.BuildingStates[0])
+	}
+}
+
 func TestRunParityFixtures(t *testing.T) {
 	defs := loadDefaultDefs(t)
 	cases := []struct {

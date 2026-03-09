@@ -3,8 +3,8 @@ import { createOptimizationJob, waitForOptimizationResult } from "./api";
 import { Btn, Lab, NI, Panel, Row } from "./components";
 import DEFAULT_DEFS from "./defs";
 import type {
-	BuildingDefs,
 	BuildingCount,
+	BuildingDefs,
 	Grid,
 	HoveredCell,
 	Stats,
@@ -70,7 +70,7 @@ export default function UrbekOptimizer() {
 
 	useEffect(() => {
 		setDisabledTypes((current) =>
-			current.filter((type) => Object.prototype.hasOwnProperty.call(defs, type)),
+			current.filter((type) => Object.hasOwn(defs, type)),
 		);
 	}, [defs]);
 
@@ -409,9 +409,7 @@ export default function UrbekOptimizer() {
 										{type.replace(/_/g, " ")}
 									</span>
 									{disabled && (
-										<span style={{ color: "#ef4444", fontSize: 8 }}>
-											off
-										</span>
+										<span style={{ color: "#ef4444", fontSize: 8 }}>off</span>
 									)}
 									{w > 1 && (
 										<span style={{ color: "#4b5260" }}>

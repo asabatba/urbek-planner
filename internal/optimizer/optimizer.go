@@ -89,6 +89,10 @@ type objectiveMetrics struct {
 }
 
 func (m objectiveMetrics) Score() float64 {
+	return float64(m.net)
+}
+
+func (m objectiveMetrics) Density() float64 {
 	if m.tiles == 0 {
 		return 0
 	}
@@ -130,14 +134,46 @@ type optimizerState struct {
 	roadDist    [][]int
 }
 
-const scoreEpsilon = 1e-9
-
 func defaultObjective() objectiveConfig {
 	return objectiveConfig{PrimaryResource: "food"}
 }
 
 func formatScore(score float64) string {
 	return fmt.Sprintf("%.2f", score)
+}
+
+func compareMetrics(a, b objectiveMetrics) int {
+	if a.net != b.net {
+		if a.net > b.net {
+			return 1
+		}
+		return -1
+	}
+	if a.tiles != b.tiles {
+		if a.tiles > b.tiles {
+			return 1
+		}
+		return -1
+	}
+	if a.tiles == 0 || b.tiles == 0 {
+		return 0
+	}
+	left := int64(a.net) * int64(b.tiles)
+	right := int64(b.net) * int64(a.tiles)
+	if left > right {
+		return 1
+	}
+	if left < right {
+		return -1
+	}
+	return 0
+}
+
+func compareBuildingMeta(a, b meta) int {
+	return compareMetrics(
+		objectiveMetrics{net: a.netTarget, tiles: a.fp.W * a.fp.H},
+		objectiveMetrics{net: b.netTarget, tiles: b.fp.W * b.fp.H},
+	)
 }
 
 func anchorKey(r, c int) int {
@@ -532,6 +568,22 @@ func (s *optimizerState) enqueueAffected(queue []int, queued map[int]struct{}, r
 	return queue
 }
 
+func (s *optimizerState) affectedSeedsForBounds(minR, minC, maxR, maxC int) []int {
+	if minR > maxR || minC > maxC {
+		return nil
+	}
+	return s.collectAnchors(
+		minR-s.p.maxRadius,
+		minC-s.p.maxRadius,
+		maxR+s.p.maxRadius,
+		maxC+s.p.maxRadius,
+	)
+}
+
+func (s *optimizerState) stabilizeBounds(tx *trialTxn, minR, minC, maxR, maxC int) {
+	s.stabilizeFrom(tx, s.affectedSeedsForBounds(minR, minC, maxR, maxC))
+}
+
 func (s *optimizerState) stabilizeFrom(tx *trialTxn, seeds []int) {
 	queue := make([]int, 0, len(seeds))
 	queued := map[int]struct{}{}
@@ -586,68 +638,72 @@ func (s *optimizerState) canPlaceOnEmpty(buildingType string, r, c int) bool {
 	return s.meetsRequirements(buildingType, r, c) && s.isActive(buildingType, r, c)
 }
 
-func (s *optimizerState) trialPlace(buildingType string, r, c int) (float64, bool) {
+func (s *optimizerState) trialPlace(buildingType string, r, c int) (objectiveMetrics, bool) {
 	tx := s.beginTrial()
 	s.addBuilding(tx, buildingType, r, c)
 	fp := getFootprint(s.p, buildingType)
-	seeds := s.collectAnchors(r, c, r+fp.H-1, c+fp.W-1)
-	seeds = append(seeds, anchorKey(r, c))
-	s.stabilizeFrom(tx, seeds)
+	s.stabilizeBounds(tx, r, c, r+fp.H-1, c+fp.W-1)
 	ok := s.anchors[anchorKey(r, c)] == buildingType
-	score := s.score()
+	metrics := s.metrics
 	tx.rollback(s)
-	return score, ok
+	return metrics, ok
 }
 
 func (s *optimizerState) commitPlace(buildingType string, r, c int) bool {
 	s.addBuilding(nil, buildingType, r, c)
 	fp := getFootprint(s.p, buildingType)
-	seeds := s.collectAnchors(r, c, r+fp.H-1, c+fp.W-1)
-	seeds = append(seeds, anchorKey(r, c))
-	s.stabilizeFrom(nil, seeds)
+	s.stabilizeBounds(nil, r, c, r+fp.H-1, c+fp.W-1)
 	return s.anchors[anchorKey(r, c)] == buildingType
 }
 
-func (s *optimizerState) trialReplaceOne(key int, nextType string) (float64, bool) {
+func (s *optimizerState) trialReplaceOne(key int, nextType string) (objectiveMetrics, bool) {
+	currentType, ok := s.anchors[key]
+	if !ok {
+		return s.metrics, false
+	}
 	r, c := decodeAnchor(key)
+	currentFp := getFootprint(s.p, currentType)
 	tx := s.beginTrial()
 	s.removeAnchor(tx, key)
 	s.addBuilding(tx, nextType, r, c)
-	fp := getFootprint(s.p, nextType)
-	seeds := s.collectAnchors(r, c, r+fp.H-1, c+fp.W-1)
-	seeds = append(seeds, anchorKey(r, c))
-	s.stabilizeFrom(tx, seeds)
-	ok := s.anchors[key] == nextType
-	score := s.score()
+	nextFp := getFootprint(s.p, nextType)
+	maxR := maxInt(r+currentFp.H-1, r+nextFp.H-1)
+	maxC := maxInt(c+currentFp.W-1, c+nextFp.W-1)
+	s.stabilizeBounds(tx, r, c, maxR, maxC)
+	ok = s.anchors[key] == nextType
+	metrics := s.metrics
 	tx.rollback(s)
-	return score, ok
+	return metrics, ok
 }
 
 func (s *optimizerState) commitReplaceOne(key int, nextType string) bool {
+	currentType, ok := s.anchors[key]
+	if !ok {
+		return false
+	}
 	r, c := decodeAnchor(key)
+	currentFp := getFootprint(s.p, currentType)
 	s.removeAnchor(nil, key)
 	s.addBuilding(nil, nextType, r, c)
-	fp := getFootprint(s.p, nextType)
-	seeds := s.collectAnchors(r, c, r+fp.H-1, c+fp.W-1)
-	seeds = append(seeds, anchorKey(r, c))
-	s.stabilizeFrom(nil, seeds)
+	nextFp := getFootprint(s.p, nextType)
+	maxR := maxInt(r+currentFp.H-1, r+nextFp.H-1)
+	maxC := maxInt(c+currentFp.W-1, c+nextFp.W-1)
+	s.stabilizeBounds(nil, r, c, maxR, maxC)
 	return s.anchors[key] == nextType
 }
 
-func (s *optimizerState) trialPromote(buildingType string, r, c int, footprintAnchors []int) (float64, bool) {
+func (s *optimizerState) trialPromote(buildingType string, r, c int, footprintAnchors []int) (objectiveMetrics, bool) {
 	tx := s.beginTrial()
 	for _, key := range footprintAnchors {
 		s.removeAnchor(tx, key)
 	}
 	s.addBuilding(tx, buildingType, r, c)
 	fp := getFootprint(s.p, buildingType)
-	seeds := s.collectAnchors(r-s.p.maxRadius, c-s.p.maxRadius, r+fp.H-1+s.p.maxRadius, c+fp.W-1+s.p.maxRadius)
-	seeds = append(seeds, anchorKey(r, c))
-	s.stabilizeFrom(tx, seeds)
+	s.stabilizeBounds(tx, r, c, r+fp.H-1, c+fp.W-1)
 	ok := s.anchors[anchorKey(r, c)] == buildingType
-	score := s.score()
+	metrics := s.metrics
 	tx.rollback(s)
-	return score, ok
+	return metrics, ok
 }
 
 func (s *optimizerState) commitPromote(buildingType string, r, c int, footprintAnchors []int) bool {
@@ -656,32 +712,34 @@ func (s *optimizerState) commitPromote(buildingType string, r, c int, footprintA
 	}
 	s.addBuilding(nil, buildingType, r, c)
 	fp := getFootprint(s.p, buildingType)
-	seeds := s.collectAnchors(r-s.p.maxRadius, c-s.p.maxRadius, r+fp.H-1+s.p.maxRadius, c+fp.W-1+s.p.maxRadius)
-	seeds = append(seeds, anchorKey(r, c))
-	s.stabilizeFrom(nil, seeds)
+	s.stabilizeBounds(nil, r, c, r+fp.H-1, c+fp.W-1)
 	return s.anchors[anchorKey(r, c)] == buildingType
 }
 
-func (s *optimizerState) trialSwap(keyA, keyB int) (float64, bool) {
+func (s *optimizerState) trialSwap(keyA, keyB int) (objectiveMetrics, bool) {
 	typeA, okA := s.anchors[keyA]
 	typeB, okB := s.anchors[keyB]
 	if !okA || !okB {
-		return s.score(), false
+		return s.metrics, false
 	}
 	r1, c1 := decodeAnchor(keyA)
 	r2, c2 := decodeAnchor(keyB)
+	fpA := getFootprint(s.p, typeA)
+	fpB := getFootprint(s.p, typeB)
 	tx := s.beginTrial()
 	s.removeAnchor(tx, keyA)
 	s.removeAnchor(tx, keyB)
 	s.addBuilding(tx, typeB, r1, c1)
 	s.addBuilding(tx, typeA, r2, c2)
-	seeds := s.collectAnchors(minInt(r1, r2)-s.p.maxRadius, minInt(c1, c2)-s.p.maxRadius, maxInt(r1, r2)+s.p.maxRadius, maxInt(c1, c2)+s.p.maxRadius)
-	seeds = append(seeds, keyA, keyB)
-	s.stabilizeFrom(tx, seeds)
+	minR := minInt(r1, r2)
+	minC := minInt(c1, c2)
+	maxR := maxInt(r1+fpB.H-1, r2+fpA.H-1)
+	maxC := maxInt(c1+fpB.W-1, c2+fpA.W-1)
+	s.stabilizeBounds(tx, minR, minC, maxR, maxC)
 	ok := s.anchors[keyA] == typeB && s.anchors[keyB] == typeA
-	score := s.score()
+	metrics := s.metrics
 	tx.rollback(s)
-	return score, ok
+	return metrics, ok
 }
 
 func (s *optimizerState) commitSwap(keyA, keyB int) bool {
@@ -692,13 +750,17 @@ func (s *optimizerState) commitSwap(keyA, keyB int) bool {
 	}
 	r1, c1 := decodeAnchor(keyA)
 	r2, c2 := decodeAnchor(keyB)
+	fpA := getFootprint(s.p, typeA)
+	fpB := getFootprint(s.p, typeB)
 	s.removeAnchor(nil, keyA)
 	s.removeAnchor(nil, keyB)
 	s.addBuilding(nil, typeB, r1, c1)
 	s.addBuilding(nil, typeA, r2, c2)
-	seeds := s.collectAnchors(minInt(r1, r2)-s.p.maxRadius, minInt(c1, c2)-s.p.maxRadius, maxInt(r1, r2)+s.p.maxRadius, maxInt(c1, c2)+s.p.maxRadius)
-	seeds = append(seeds, keyA, keyB)
-	s.stabilizeFrom(nil, seeds)
+	minR := minInt(r1, r2)
+	minC := minInt(c1, c2)
+	maxR := maxInt(r1+fpB.H-1, r2+fpA.H-1)
+	maxC := maxInt(c1+fpB.W-1, c2+fpA.W-1)
+	s.stabilizeBounds(nil, minR, minC, maxR, maxC)
 	return s.anchors[keyA] == typeB && s.anchors[keyB] == typeA
 }
 
@@ -706,21 +768,21 @@ func (s *optimizerState) fillEmptyPlacements(buildingTypes []string) int {
 	placements := 0
 	for {
 		improved := false
-		current := s.score()
+		currentMetrics := s.metrics
 		for r := 0; r < s.height; r++ {
 			for c := 0; c < s.width; c++ {
 				if s.grid[r][c] != nil {
 					continue
 				}
 				bestType := ""
-				bestScore := current
+				bestMetrics := currentMetrics
 				for _, buildingType := range buildingTypes {
 					if !s.canPlaceOnEmpty(buildingType, r, c) {
 						continue
 					}
-					score, ok := s.trialPlace(buildingType, r, c)
-					if ok && score > bestScore+scoreEpsilon {
-						bestScore = score
+					metrics, ok := s.trialPlace(buildingType, r, c)
+					if ok && compareMetrics(metrics, bestMetrics) > 0 {
+						bestMetrics = metrics
 						bestType = buildingType
 					}
 				}
@@ -730,7 +792,7 @@ func (s *optimizerState) fillEmptyPlacements(buildingTypes []string) int {
 				if s.commitPlace(bestType, r, c) {
 					placements++
 					improved = true
-					current = s.score()
+					currentMetrics = s.metrics
 				}
 			}
 		}
@@ -744,47 +806,31 @@ func (s *optimizerState) fillPositiveNetPlacements(buildingTypes []string) int {
 	placements := 0
 	for {
 		improved := false
-		currentScore := s.score()
-		currentNet := s.metrics.net
+		currentMetrics := s.metrics
 		for r := 0; r < s.height; r++ {
 			for c := 0; c < s.width; c++ {
 				if s.grid[r][c] != nil {
 					continue
 				}
 				bestType := ""
-				bestNet := currentNet
-				bestScore := currentScore
+				bestMetrics := currentMetrics
 				for _, buildingType := range buildingTypes {
 					if s.p.metaByKey[buildingType].netTarget <= 0 || !s.canPlaceOnEmpty(buildingType, r, c) {
 						continue
 					}
-					tx := s.beginTrial()
-					s.addBuilding(tx, buildingType, r, c)
-					fp := getFootprint(s.p, buildingType)
-					seeds := s.collectAnchors(r, c, r+fp.H-1, c+fp.W-1)
-					seeds = append(seeds, anchorKey(r, c))
-					s.stabilizeFrom(tx, seeds)
-					if s.anchors[anchorKey(r, c)] != buildingType {
-						tx.rollback(s)
-						continue
-					}
-					nextNet := s.metrics.net
-					nextScore := s.score()
-					tx.rollback(s)
-					if nextNet > bestNet || (nextNet == bestNet && nextScore > bestScore+scoreEpsilon) {
-						bestNet = nextNet
-						bestScore = nextScore
+					metrics, ok := s.trialPlace(buildingType, r, c)
+					if ok && compareMetrics(metrics, bestMetrics) > 0 {
+						bestMetrics = metrics
 						bestType = buildingType
 					}
 				}
-				if bestType == "" || bestNet <= currentNet {
+				if bestType == "" {
 					continue
 				}
 				if s.commitPlace(bestType, r, c) {
 					placements++
 					improved = true
-					currentNet = s.metrics.net
-					currentScore = s.score()
+					currentMetrics = s.metrics
 				}
 			}
 		}
@@ -868,7 +914,9 @@ func fillPositiveNetPlacements(grid Grid, p prepared, width, height int, buildin
 }
 
 func totalScore(grid Grid, p prepared, width, height int) float64 {
-	return buildStateFromGrid(grid, p).score()
+	state := buildStateFromGrid(grid, p)
+	state.stabilizeAll(nil)
+	return state.score()
 }
 
 func copyResourceMap(src ResourceMap) ResourceMap {
@@ -1004,7 +1052,7 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 	}
 	sortByScore := func(items []string) {
 		sort.SliceStable(items, func(i, j int) bool {
-			return p.metaByKey[items[i]].objective > p.metaByKey[items[j]].objective
+			return compareBuildingMeta(p.metaByKey[items[i]], p.metaByKey[items[j]]) > 0
 		})
 	}
 	sortByScore(noReq1x1)
@@ -1017,7 +1065,7 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 	if len(noReq1x1) > 0 {
 		bestBase := noReq1x1[0]
 		addLog(fmt.Sprintf(
-			"Phase 1: Fill base -> %s (%s net %s/tile)",
+			"Phase 1: Fill base -> %s (%s net %s)",
 			bestBase,
 			formatScore(float64(p.metaByKey[bestBase].netTarget)),
 			p.objective.PrimaryResource,
@@ -1043,7 +1091,7 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 		improved = false
 		pass++
 
-		currentScore := state.score()
+		currentMetrics := state.metrics
 		for r := 0; r < height; r++ {
 			for c := 0; c < width; c++ {
 				cell := state.grid[r][c]
@@ -1056,25 +1104,25 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 				}
 				key := anchorKey(r, c)
 				bestType := ""
-				bestScore := currentScore
+				bestMetrics := currentMetrics
 				for _, nextType := range types1x1 {
 					if nextType == cell.Type {
 						continue
 					}
-					score, ok := state.trialReplaceOne(key, nextType)
-					if ok && score > bestScore+scoreEpsilon {
-						bestScore = score
+					metrics, ok := state.trialReplaceOne(key, nextType)
+					if ok && compareMetrics(metrics, bestMetrics) > 0 {
+						bestMetrics = metrics
 						bestType = nextType
 					}
 				}
 				if bestType != "" && state.commitReplaceOne(key, bestType) {
 					improved = true
-					currentScore = state.score()
+					currentMetrics = state.metrics
 				}
 			}
 		}
 
-		currentScore = state.score()
+		currentMetrics = state.metrics
 		for _, buildingType := range bigTypes {
 			fp := getFootprint(p, buildingType)
 			for r := 0; r <= height-fp.H; r++ {
@@ -1106,10 +1154,10 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 					if !canReplace {
 						continue
 					}
-					score, ok := state.trialPromote(buildingType, r, c, footprintAnchors)
-					if ok && score > currentScore+scoreEpsilon && state.commitPromote(buildingType, r, c, footprintAnchors) {
+					metrics, ok := state.trialPromote(buildingType, r, c, footprintAnchors)
+					if ok && compareMetrics(metrics, currentMetrics) > 0 && state.commitPromote(buildingType, r, c, footprintAnchors) {
 						improved = true
-						currentScore = state.score()
+						currentMetrics = state.metrics
 					}
 				}
 			}
@@ -1132,7 +1180,7 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 	for swapImproved && swapRound < 6 {
 		swapImproved = false
 		swapRound++
-		currentScore := state.score()
+		currentMetrics := state.metrics
 		for r1 := 0; r1 < height; r1++ {
 			for c1 := 0; c1 < width; c1++ {
 				cellA := state.grid[r1][c1]
@@ -1157,11 +1205,11 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 							continue
 						}
 						keyB := anchorKey(r2, c2)
-						score, ok := state.trialSwap(keyA, keyB)
-						if ok && score > currentScore+scoreEpsilon && state.commitSwap(keyA, keyB) {
+						metrics, ok := state.trialSwap(keyA, keyB)
+						if ok && compareMetrics(metrics, currentMetrics) > 0 && state.commitSwap(keyA, keyB) {
 							swapImproved = true
 							swapCount++
-							currentScore = state.score()
+							currentMetrics = state.metrics
 						}
 					}
 				}
@@ -1173,7 +1221,7 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 	addLog("Phase 4: Final cleanup")
 
 	finalReplacements := 0
-	currentScore := state.score()
+	currentMetrics := state.metrics
 	for r := 0; r < height; r++ {
 		for c := 0; c < width; c++ {
 			cell := state.grid[r][c]
@@ -1185,20 +1233,20 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 			}
 			key := anchorKey(r, c)
 			bestType := ""
-			bestScore := currentScore
+			bestMetrics := currentMetrics
 			for _, nextType := range types1x1 {
 				if nextType == cell.Type {
 					continue
 				}
-				score, ok := state.trialReplaceOne(key, nextType)
-				if ok && score > bestScore+scoreEpsilon {
+				metrics, ok := state.trialReplaceOne(key, nextType)
+				if ok && compareMetrics(metrics, bestMetrics) > 0 {
 					bestType = nextType
-					bestScore = score
+					bestMetrics = metrics
 				}
 			}
 			if bestType != "" && state.commitReplaceOne(key, bestType) {
 				finalReplacements++
-				currentScore = state.score()
+				currentMetrics = state.metrics
 			}
 		}
 	}

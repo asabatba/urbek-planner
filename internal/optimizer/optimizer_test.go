@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"math"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -44,6 +46,70 @@ func assertFloatEqual(t *testing.T, got, want float64) {
 	if math.Abs(got-want) > 1e-9 {
 		t.Fatalf("unexpected float: got %.12f want %.12f", got, want)
 	}
+}
+
+func frontendLikeDefs() BuildingDefs {
+	road5 := 5
+	road3 := 3
+	return BuildingDefs{
+		"farm": {
+			Production:  ResourceMap{"food": 14},
+			Consumption: ResourceMap{"work": 5},
+			Constraints: &BuildingConstraints{RoadDistanceMax: &road5},
+		},
+		"farm_house": {
+			Production:  ResourceMap{"food": 100},
+			Storage:     ResourceMap{"food": 200},
+			Constraints: &BuildingConstraints{RoadDistanceMax: &road3},
+			Requirements: []BuildingRequirement{
+				{Type: "count", Target: "farm_house", Radius: 5, Operator: "=", Value: 0},
+				{Type: "count", Target: "farm", Radius: 3, Operator: ">=", Value: 12},
+			},
+		},
+		"orchard": {
+			Production:  ResourceMap{"food": 32},
+			Consumption: ResourceMap{"work": 5, "skilled_work": 7},
+			Constraints: &BuildingConstraints{RoadDistanceMax: &road5},
+			Requirements: []BuildingRequirement{
+				{Type: "environment", Target: "pollution", Radius: 6, Operator: "=", Value: 0},
+				{Type: "count", Target: "farm_house", Radius: 6, Operator: ">=", Value: 1},
+			},
+		},
+		"grain_silo": {
+			Footprint:   &Footprint{W: 2, H: 2},
+			Production:  ResourceMap{"food": 200},
+			Storage:     ResourceMap{"food": 200},
+			Constraints: &BuildingConstraints{RoadDistanceMax: &road3},
+			Requirements: []BuildingRequirement{
+				{Type: "count", Target: "grain_silo", Radius: 6, Operator: "=", Value: 0},
+				{Type: "count", Target: "modern_grain_silo", Radius: 6, Operator: "=", Value: 0},
+				{Type: "count", Target: "farm_house", Radius: 6, Operator: ">=", Value: 2},
+			},
+		},
+		"fruit_processor": {
+			Footprint:   &Footprint{W: 2, H: 2},
+			Production:  ResourceMap{"food": 1800},
+			Consumption: ResourceMap{"work": 100, "skilled_work": 100, "high_skilled_work": 200, "energy": 100, "science": 1},
+			Constraints: &BuildingConstraints{RoadDistanceMax: &road3},
+			Requirements: []BuildingRequirement{
+				{Type: "count", Target: "orchard", Radius: 6, Operator: ">=", Value: 50},
+				{Type: "count", Target: "fruit_processor", Radius: 6, Operator: "=", Value: 0},
+			},
+		},
+	}
+}
+
+func parseLoggedScore(t *testing.T, line string) float64 {
+	t.Helper()
+	idx := strings.LastIndex(line, "-> ")
+	if idx == -1 {
+		t.Fatalf("expected score in log line: %q", line)
+	}
+	score, err := strconv.ParseFloat(strings.TrimSpace(line[idx+3:]), 64)
+	if err != nil {
+		t.Fatalf("parse score %q: %v", line, err)
+	}
+	return score
 }
 
 func TestIsActiveCountRequirement(t *testing.T) {
@@ -153,7 +219,7 @@ func TestStabilizeGridRemovesInvalidCascades(t *testing.T) {
 	}
 }
 
-func TestFillEmptyPlacementsRefillsHoles(t *testing.T) {
+func TestFillEmptyPlacementsFillsAllProfitableHoles(t *testing.T) {
 	defs := BuildingDefs{
 		"base": {Production: ResourceMap{"food": 5}},
 		"boosted": {
@@ -177,8 +243,8 @@ func TestFillEmptyPlacementsRefillsHoles(t *testing.T) {
 	}
 
 	refilled := fillEmptyPlacements(grid, p, 2, 1, []string{"boosted", "base", "support"})
-	if refilled != 1 {
-		t.Fatalf("expected only the profitable hole to be refilled, got %d", refilled)
+	if refilled != 2 {
+		t.Fatalf("expected both profitable holes to be refilled, got %d", refilled)
 	}
 	filledTiles := 0
 	for _, cell := range grid[0] {
@@ -186,12 +252,12 @@ func TestFillEmptyPlacementsRefillsHoles(t *testing.T) {
 			filledTiles++
 		}
 	}
-	if filledTiles != 1 {
-		t.Fatal("expected exactly one tile to be refilled")
+	if filledTiles != 2 {
+		t.Fatal("expected both tiles to be refilled")
 	}
 }
 
-func TestTotalScoreUsesNetFoodPerOccupiedTile(t *testing.T) {
+func TestTotalScoreUsesTotalNetFood(t *testing.T) {
 	defs := BuildingDefs{
 		"farm": {
 			Production:  ResourceMap{"food": 14},
@@ -209,7 +275,7 @@ func TestTotalScoreUsesNetFoodPerOccupiedTile(t *testing.T) {
 	placeBuilding(grid, p, "farm", 0, 0)
 	placeBuilding(grid, p, "mill", 0, 1)
 
-	assertFloatEqual(t, totalScore(grid, p, 3, 1), 32.0/3.0)
+	assertFloatEqual(t, totalScore(grid, p, 3, 1), 32)
 }
 
 func TestTotalScoreIgnoresRoadTilesAndInactiveBuildings(t *testing.T) {
@@ -230,27 +296,28 @@ func TestTotalScoreIgnoresRoadTilesAndInactiveBuildings(t *testing.T) {
 	assertFloatEqual(t, totalScore(grid, p, 3, 1), 20)
 }
 
-func TestRunPrefersHigherNetFoodPerTileOverRawProduction(t *testing.T) {
+func TestRunPrefersHigherTotalNetFoodOverSparseEfficiency(t *testing.T) {
 	defs := BuildingDefs{
-		"farm": {Production: ResourceMap{"food": 20}},
-		"processor": {
-			Footprint:   &Footprint{W: 2, H: 2},
-			Production:  ResourceMap{"food": 200},
-			Consumption: ResourceMap{"food": 160},
+		"premium": {
+			Production: ResourceMap{"food": 25},
+			Requirements: []BuildingRequirement{
+				{Type: "count", Target: "premium", Radius: 1, Operator: "=", Value: 0},
+			},
 		},
+		"shed": {Production: ResourceMap{"food": 20}},
 	}
 
-	result, err := Run(2, 2, defs)
+	result, err := Run(2, 1, defs)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	assertFloatEqual(t, result.Score, 20)
-	if result.Grid[0][0] == nil || result.Grid[0][0].Type != "farm" {
-		t.Fatal("expected farm layout to win on net food/tile")
+	assertFloatEqual(t, result.Score, 45)
+	if result.Grid[0][0] == nil || result.Grid[0][0].Type != "premium" {
+		t.Fatal("expected premium building to remain in the best total-food layout")
 	}
-	if result.Grid[1][1] == nil || result.Grid[1][1].Type != "farm" {
-		t.Fatal("expected processor not to replace the full grid")
+	if result.Grid[0][1] == nil || result.Grid[0][1].Type != "shed" {
+		t.Fatal("expected optimizer to fill the remaining profitable tile")
 	}
 }
 
@@ -328,6 +395,68 @@ func TestRunNeverReturnsInactiveBuildings(t *testing.T) {
 	}
 }
 
+func TestCommitReplaceOneRevalidatesDependentAnchorsInRadius(t *testing.T) {
+	defs := BuildingDefs{
+		"support": {Production: ResourceMap{"food": 5}},
+		"upgrade": {Production: ResourceMap{"food": 6}},
+		"premium": {
+			Production: ResourceMap{"food": 100},
+			Requirements: []BuildingRequirement{
+				{Type: "count", Target: "support", Radius: 2, Operator: ">=", Value: 2},
+			},
+		},
+	}
+
+	p := prepare(defs)
+	grid := makeGrid(3, 1)
+	placeBuilding(grid, p, "support", 0, 0)
+	placeBuilding(grid, p, "support", 0, 1)
+	placeBuilding(grid, p, "premium", 0, 2)
+
+	state := buildStateFromGrid(grid, p)
+	if !state.isValidAnchor(anchorKey(0, 2)) {
+		t.Fatal("expected premium building to start valid")
+	}
+	if !state.commitReplaceOne(anchorKey(0, 0), "upgrade") {
+		t.Fatal("expected replacement to commit")
+	}
+	if _, ok := state.anchors[anchorKey(0, 2)]; ok {
+		t.Fatal("expected dependent premium building to be removed immediately")
+	}
+	if state.grid[0][2] != nil {
+		t.Fatal("expected premium tile to be empty after incremental stabilization")
+	}
+}
+
+func TestRunFrontend15x15DoesNotCollapseToSparseInvalidLayout(t *testing.T) {
+	defs := frontendLikeDefs()
+
+	result, err := Run(15, 15, defs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Stats.Active <= 30 {
+		t.Fatalf("expected dense valid layout, got only %d active buildings", result.Stats.Active)
+	}
+
+	var convergedScore float64
+	var finalScore float64
+	for _, line := range result.Log {
+		if strings.Contains(line, "Converged after") {
+			convergedScore = parseLoggedScore(t, line)
+		}
+		if strings.Contains(line, "final replacements") {
+			finalScore = parseLoggedScore(t, line)
+		}
+	}
+	if finalScore == 0 {
+		t.Fatalf("expected final cleanup score in log: %+v", result.Log)
+	}
+	if finalScore+1e-9 < convergedScore {
+		t.Fatalf("expected final cleanup to preserve or improve score, converged=%.2f final=%.2f", convergedScore, finalScore)
+	}
+}
+
 func TestRunParityFixtures(t *testing.T) {
 	defs := loadDefaultDefs(t)
 	cases := []struct {
@@ -342,39 +471,39 @@ func TestRunParityFixtures(t *testing.T) {
 			name:  "12x12",
 			w:     12,
 			h:     12,
-			score: 32,
+			score: 3840,
 			log: []string{
 				"Phase 0: Roads",
-				"Phase 1: Fill base -> red_orchard (32.00 net food/tile)",
-				"  Base score: 32.00",
+				"Phase 1: Fill base -> red_orchard (32.00 net food)",
+				"  Base score: 3840.00",
 				"Phase 2: Marginal upgrades (1x1 swaps + 2x2 promotions)",
-				"  Converged after 1 passes -> 32.00",
+				"  Converged after 1 passes -> 3840.00",
 				"Phase 3: Pairwise swaps",
-				"  0 swaps -> 32.00",
+				"  0 swaps -> 3840.00",
 				"Phase 4: Final cleanup",
-				"  0 final replacements, 0 refills, 0 saturations -> 32.00",
+				"  0 final replacements, 0 refills, 0 saturations -> 3840.00",
 				"Done",
 			},
-			hash: "72a71789ed747076c4a25d4de75fabc2d3e8f3102e7560a13f34f231bc015d79",
+			hash: "ad95c273075f52fee34d7c12c388c30bf29a0915c91a0befa70cfdbfec2b06f4",
 		},
 		{
 			name:  "16x16",
 			w:     16,
 			h:     16,
-			score: 32,
+			score: 7168,
 			log: []string{
 				"Phase 0: Roads",
-				"Phase 1: Fill base -> red_orchard (32.00 net food/tile)",
-				"  Base score: 32.00",
+				"Phase 1: Fill base -> red_orchard (32.00 net food)",
+				"  Base score: 7168.00",
 				"Phase 2: Marginal upgrades (1x1 swaps + 2x2 promotions)",
-				"  Converged after 1 passes -> 32.00",
+				"  Converged after 1 passes -> 7168.00",
 				"Phase 3: Pairwise swaps",
-				"  0 swaps -> 32.00",
+				"  0 swaps -> 7168.00",
 				"Phase 4: Final cleanup",
-				"  0 final replacements, 0 refills, 0 saturations -> 32.00",
+				"  0 final replacements, 0 refills, 0 saturations -> 7168.00",
 				"Done",
 			},
-			hash: "a6cc2386936834fd982641493a6cb0515533601ca8414c4a94bfa16c5fc5918a",
+			hash: "b9f093c08bd0533a94155ad4bf280070e606dd8713050ca232b2408dc5b1412f",
 		},
 	}
 

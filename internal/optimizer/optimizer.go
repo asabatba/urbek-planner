@@ -3,8 +3,10 @@ package optimizer
 import (
 	"fmt"
 	"math"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
 )
 
 type ResourceMap map[string]int
@@ -133,6 +135,10 @@ type optimizerState struct {
 	typeAnchors map[string]map[int]struct{}
 	metrics     objectiveMetrics
 	roadDist    [][]int
+	collectSeen map[int]uint32
+	collectMark uint32
+	collectBuf  []int
+	anchorBuf   []int
 }
 
 func defaultObjective() objectiveConfig {
@@ -266,6 +272,7 @@ func newOptimizerState(width, height int, p prepared) *optimizerState {
 		anchors:     map[int]string{},
 		typeAnchors: map[string]map[int]struct{}{},
 		roadDist:    roadDist,
+		collectSeen: map[int]uint32{},
 	}
 }
 
@@ -532,13 +539,34 @@ func (s *optimizerState) isValidAnchor(key int) bool {
 	return s.meetsRequirements(buildingType, r, c) && s.isActive(buildingType, r, c)
 }
 
+func (s *optimizerState) sorted1x1Anchors() []int {
+	keys := s.anchorBuf[:0]
+	for key, buildingType := range s.anchors {
+		if getFootprint(s.p, buildingType) != (Footprint{W: 1, H: 1}) {
+			continue
+		}
+		keys = append(keys, key)
+	}
+	sort.Ints(keys)
+	s.anchorBuf = keys
+	return keys
+}
+
 func (s *optimizerState) collectAnchors(minR, minC, maxR, maxC int) []int {
 	minR = maxInt(0, minR)
 	minC = maxInt(0, minC)
 	maxR = minInt(s.height-1, maxR)
 	maxC = minInt(s.width-1, maxC)
-	seen := map[int]struct{}{}
-	keys := make([]int, 0)
+	if minR > maxR || minC > maxC {
+		return nil
+	}
+	s.collectMark++
+	if s.collectMark == 0 {
+		s.collectSeen = make(map[int]uint32, len(s.anchors)*2+1)
+		s.collectMark = 1
+	}
+	mark := s.collectMark
+	keys := s.collectBuf[:0]
 	for r := minR; r <= maxR; r++ {
 		for c := minC; c <= maxC; c++ {
 			cell := s.grid[r][c]
@@ -546,13 +574,14 @@ func (s *optimizerState) collectAnchors(minR, minC, maxR, maxC int) []int {
 				continue
 			}
 			key := anchorKey(cell.Anchor[0], cell.Anchor[1])
-			if _, ok := seen[key]; ok {
+			if s.collectSeen[key] == mark {
 				continue
 			}
-			seen[key] = struct{}{}
+			s.collectSeen[key] = mark
 			keys = append(keys, key)
 		}
 	}
+	s.collectBuf = keys
 	return keys
 }
 
@@ -639,6 +668,53 @@ func (s *optimizerState) canPlaceOnEmpty(buildingType string, r, c int) bool {
 	return s.meetsRequirements(buildingType, r, c) && s.isActive(buildingType, r, c)
 }
 
+func (s *optimizerState) canReplaceAnchorWith(key int, nextType string) bool {
+	currentType, ok := s.anchors[key]
+	if !ok {
+		return false
+	}
+	r, c := decodeAnchor(key)
+	currentFp := getFootprint(s.p, currentType)
+	nextFp := getFootprint(s.p, nextType)
+	if r+nextFp.H > s.height || c+nextFp.W > s.width {
+		return false
+	}
+	for dr := 0; dr < nextFp.H; dr++ {
+		for dc := 0; dc < nextFp.W; dc++ {
+			cell := s.grid[r+dr][c+dc]
+			if cell == nil {
+				continue
+			}
+			if cell.Type == "road" || anchorKey(cell.Anchor[0], cell.Anchor[1]) != key {
+				return false
+			}
+		}
+	}
+	for dr := nextFp.H; dr < currentFp.H; dr++ {
+		for dc := 0; dc < currentFp.W; dc++ {
+			cell := s.grid[r+dr][c+dc]
+			if cell == nil {
+				continue
+			}
+			if cell.Type == "road" || anchorKey(cell.Anchor[0], cell.Anchor[1]) != key {
+				return false
+			}
+		}
+	}
+	for dr := 0; dr < minInt(nextFp.H, currentFp.H); dr++ {
+		for dc := nextFp.W; dc < currentFp.W; dc++ {
+			cell := s.grid[r+dr][c+dc]
+			if cell == nil {
+				continue
+			}
+			if cell.Type == "road" || anchorKey(cell.Anchor[0], cell.Anchor[1]) != key {
+				return false
+			}
+		}
+	}
+	return s.meetsRequirements(nextType, r, c) && s.isActive(nextType, r, c)
+}
+
 func (s *optimizerState) trialPlace(buildingType string, r, c int) (objectiveMetrics, bool) {
 	tx := s.beginTrial()
 	s.addBuilding(tx, buildingType, r, c)
@@ -658,6 +734,9 @@ func (s *optimizerState) commitPlace(buildingType string, r, c int) bool {
 }
 
 func (s *optimizerState) trialReplaceOne(key int, nextType string) (objectiveMetrics, bool) {
+	if !s.canReplaceAnchorWith(key, nextType) {
+		return s.metrics, false
+	}
 	currentType, ok := s.anchors[key]
 	if !ok {
 		return s.metrics, false
@@ -678,6 +757,9 @@ func (s *optimizerState) trialReplaceOne(key int, nextType string) (objectiveMet
 }
 
 func (s *optimizerState) commitReplaceOne(key int, nextType string) bool {
+	if !s.canReplaceAnchorWith(key, nextType) {
+		return false
+	}
 	currentType, ok := s.anchors[key]
 	if !ok {
 		return false
@@ -1219,33 +1301,26 @@ func runSingle(width, height int, normalized BuildingDefs) (Result, error) {
 		pass++
 
 		currentMetrics := state.metrics
-		for r := 0; r < height; r++ {
-			for c := 0; c < width; c++ {
-				cell := state.grid[r][c]
-				if cell == nil || cell.Type == "road" || cell.Anchor != [2]int{r, c} {
+		for _, key := range state.sorted1x1Anchors() {
+			currentType, ok := state.anchors[key]
+			if !ok {
+				continue
+			}
+			bestType := ""
+			bestMetrics := currentMetrics
+			for _, nextType := range types1x1 {
+				if nextType == currentType || !state.canReplaceAnchorWith(key, nextType) {
 					continue
 				}
-				fp := getFootprint(p, cell.Type)
-				if fp.W != 1 || fp.H != 1 {
-					continue
+				metrics, ok := state.trialReplaceOne(key, nextType)
+				if ok && compareMetrics(metrics, bestMetrics) > 0 {
+					bestMetrics = metrics
+					bestType = nextType
 				}
-				key := anchorKey(r, c)
-				bestType := ""
-				bestMetrics := currentMetrics
-				for _, nextType := range types1x1 {
-					if nextType == cell.Type {
-						continue
-					}
-					metrics, ok := state.trialReplaceOne(key, nextType)
-					if ok && compareMetrics(metrics, bestMetrics) > 0 {
-						bestMetrics = metrics
-						bestType = nextType
-					}
-				}
-				if bestType != "" && state.commitReplaceOne(key, bestType) {
-					improved = true
-					currentMetrics = state.metrics
-				}
+			}
+			if bestType != "" && state.commitReplaceOne(key, bestType) {
+				improved = true
+				currentMetrics = state.metrics
 			}
 		}
 
@@ -1281,6 +1356,9 @@ func runSingle(width, height int, normalized BuildingDefs) (Result, error) {
 					if !canReplace {
 						continue
 					}
+					if !state.isActive(buildingType, r, c) || !state.meetsRequirements(buildingType, r, c) {
+						continue
+					}
 					metrics, ok := state.trialPromote(buildingType, r, c, footprintAnchors)
 					if ok && compareMetrics(metrics, currentMetrics) > 0 && state.commitPromote(buildingType, r, c, footprintAnchors) {
 						improved = true
@@ -1308,37 +1386,32 @@ func runSingle(width, height int, normalized BuildingDefs) (Result, error) {
 		swapImproved = false
 		swapRound++
 		currentMetrics := state.metrics
-		for r1 := 0; r1 < height; r1++ {
-			for c1 := 0; c1 < width; c1++ {
-				cellA := state.grid[r1][c1]
-				if cellA == nil || cellA.Type == "road" || cellA.Anchor != [2]int{r1, c1} {
+		keys := state.sorted1x1Anchors()
+		for i, keyA := range keys {
+			typeA, ok := state.anchors[keyA]
+			if !ok {
+				continue
+			}
+			r1, c1 := decodeAnchor(keyA)
+			searchRadius := minInt(p.maxRadius, 8)
+			for j := i + 1; j < len(keys); j++ {
+				keyB := keys[j]
+				typeB, ok := state.anchors[keyB]
+				if !ok || typeB == typeA {
 					continue
 				}
-				if getFootprint(p, cellA.Type) != (Footprint{W: 1, H: 1}) {
-					continue
-				}
-				keyA := anchorKey(r1, c1)
-				searchRadius := minInt(p.maxRadius, 8)
-				for r2 := maxInt(0, r1-searchRadius); r2 <= minInt(height-1, r1+searchRadius); r2++ {
-					for c2 := maxInt(0, c1-searchRadius); c2 <= minInt(width-1, c1+searchRadius); c2++ {
-						if r2 == r1 && c2 <= c1 {
-							continue
-						}
-						cellB := state.grid[r2][c2]
-						if cellB == nil || cellB.Type == "road" || cellB.Anchor != [2]int{r2, c2} || cellB.Type == cellA.Type {
-							continue
-						}
-						if getFootprint(p, cellB.Type) != (Footprint{W: 1, H: 1}) {
-							continue
-						}
-						keyB := anchorKey(r2, c2)
-						metrics, ok := state.trialSwap(keyA, keyB)
-						if ok && compareMetrics(metrics, currentMetrics) > 0 && state.commitSwap(keyA, keyB) {
-							swapImproved = true
-							swapCount++
-							currentMetrics = state.metrics
-						}
+				r2, c2 := decodeAnchor(keyB)
+				if maxInt(absInt(r2-r1), absInt(c2-c1)) > searchRadius {
+					if r2 > r1+searchRadius {
+						break
 					}
+					continue
+				}
+				metrics, ok := state.trialSwap(keyA, keyB)
+				if ok && compareMetrics(metrics, currentMetrics) > 0 && state.commitSwap(keyA, keyB) {
+					swapImproved = true
+					swapCount++
+					currentMetrics = state.metrics
 				}
 			}
 		}
@@ -1349,32 +1422,26 @@ func runSingle(width, height int, normalized BuildingDefs) (Result, error) {
 
 	finalReplacements := 0
 	currentMetrics := state.metrics
-	for r := 0; r < height; r++ {
-		for c := 0; c < width; c++ {
-			cell := state.grid[r][c]
-			if cell == nil || cell.Type == "road" || cell.Anchor != [2]int{r, c} {
+	for _, key := range state.sorted1x1Anchors() {
+		currentType, ok := state.anchors[key]
+		if !ok {
+			continue
+		}
+		bestType := ""
+		bestMetrics := currentMetrics
+		for _, nextType := range types1x1 {
+			if nextType == currentType || !state.canReplaceAnchorWith(key, nextType) {
 				continue
 			}
-			if getFootprint(p, cell.Type) != (Footprint{W: 1, H: 1}) {
-				continue
+			metrics, ok := state.trialReplaceOne(key, nextType)
+			if ok && compareMetrics(metrics, bestMetrics) > 0 {
+				bestType = nextType
+				bestMetrics = metrics
 			}
-			key := anchorKey(r, c)
-			bestType := ""
-			bestMetrics := currentMetrics
-			for _, nextType := range types1x1 {
-				if nextType == cell.Type {
-					continue
-				}
-				metrics, ok := state.trialReplaceOne(key, nextType)
-				if ok && compareMetrics(metrics, bestMetrics) > 0 {
-					bestType = nextType
-					bestMetrics = metrics
-				}
-			}
-			if bestType != "" && state.commitReplaceOne(key, bestType) {
-				finalReplacements++
-				currentMetrics = state.metrics
-			}
+		}
+		if bestType != "" && state.commitReplaceOne(key, bestType) {
+			finalReplacements++
+			currentMetrics = state.metrics
 		}
 	}
 
@@ -1406,19 +1473,57 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 	}
 
 	candidates := buildStrategyCandidates(normalized)
+	type candidateResult struct {
+		index  int
+		result Result
+		err    error
+	}
+	results := make([]candidateResult, len(candidates))
+	workerCount := runtime.GOMAXPROCS(0)
+	if workerCount < 1 {
+		workerCount = 1
+	}
+	if workerCount > len(candidates) {
+		workerCount = len(candidates)
+	}
+	if workerCount <= 1 {
+		for index, candidate := range candidates {
+			result, err := runSingle(width, height, candidate.defs)
+			results[index] = candidateResult{index: index, result: result, err: err}
+		}
+	} else {
+		jobs := make(chan int, len(candidates))
+		var wg sync.WaitGroup
+		for worker := 0; worker < workerCount; worker++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for index := range jobs {
+					result, err := runSingle(width, height, candidates[index].defs)
+					results[index] = candidateResult{index: index, result: result, err: err}
+				}
+			}()
+		}
+		for index := range candidates {
+			jobs <- index
+		}
+		close(jobs)
+		wg.Wait()
+	}
+
 	var best Result
 	bestLabel := ""
 	haveBest := false
-	for _, candidate := range candidates {
-		result, err := runSingle(width, height, candidate.defs)
-		if err != nil {
+	for index, candidate := range candidates {
+		candidateResult := results[index]
+		if candidateResult.err != nil {
 			if candidate.label == "" {
-				return Result{}, err
+				return Result{}, candidateResult.err
 			}
 			continue
 		}
-		if !haveBest || compareResults(result, best) > 0 || (compareResults(result, best) == 0 && candidate.label < bestLabel) {
-			best = result
+		if !haveBest || compareResults(candidateResult.result, best) > 0 || (compareResults(candidateResult.result, best) == 0 && candidate.label < bestLabel) {
+			best = candidateResult.result
 			bestLabel = candidate.label
 			haveBest = true
 		}

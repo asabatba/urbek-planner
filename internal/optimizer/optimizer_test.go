@@ -510,6 +510,33 @@ func TestRunEnabledOptionalBranchDoesNotLowerBestScore(t *testing.T) {
 	}
 }
 
+func TestRunFrontendBaselineScores(t *testing.T) {
+	defs := frontendLikeDefs()
+	cases := []struct {
+		name  string
+		w     int
+		h     int
+		score float64
+	}{
+		{name: "12x12", w: 12, h: 12, score: 8708},
+		{name: "15x15", w: 15, h: 15, score: 12736},
+		{name: "16x16", w: 16, h: 16, score: 13786},
+	}
+
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := Run(tc.w, tc.h, defs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Score < tc.score {
+				t.Fatalf("expected score floor %.0f, got %.0f", tc.score, result.Score)
+			}
+		})
+	}
+}
+
 func TestRunParityFixtures(t *testing.T) {
 	defs := loadDefaultDefs(t)
 	cases := []struct {
@@ -580,5 +607,33 @@ func TestRunParityFixtures(t *testing.T) {
 				t.Fatalf("unexpected parity hash: %s", got)
 			}
 		})
+	}
+}
+
+func BenchmarkRunFrontendDefaults15x15(b *testing.B) {
+	defs := frontendLikeDefs()
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		result, err := Run(15, 15, defs)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if result.Score < 12736 {
+			b.Fatalf("unexpected score regression: %.0f", result.Score)
+		}
+	}
+}
+
+func BenchmarkRunFrontendDefaults16x16(b *testing.B) {
+	defs := frontendLikeDefs()
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		result, err := Run(16, 16, defs)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if result.Score < 13786 {
+			b.Fatalf("unexpected score regression: %.0f", result.Score)
+		}
 	}
 }

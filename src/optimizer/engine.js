@@ -323,7 +323,12 @@ export function runOptimizer(W, H, defs) {
 		for (let r1 = 0; r1 < GH; r1++) {
 			for (let c1 = 0; c1 < GW; c1++) {
 				const a = grid[r1][c1];
-				if (!a || a.type === "road" || a.anchor[0] !== r1 || a.anchor[1] !== c1) {
+				if (
+					!a ||
+					a.type === "road" ||
+					a.anchor[0] !== r1 ||
+					a.anchor[1] !== c1
+				) {
 					continue;
 				}
 				if (getFp(defs, a.type).w !== 1) continue;

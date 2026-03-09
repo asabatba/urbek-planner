@@ -288,7 +288,9 @@ export default function UrbekOptimizer() {
 						>
 							({hovered.r},{hovered.c}){" "}
 							{hovered.type ? (
-								<span style={{ color: colorMap[hovered.type], fontWeight: 700 }}>
+								<span
+									style={{ color: colorMap[hovered.type], fontWeight: 700 }}
+								>
 									{hovered.type.replace(/_/g, " ")}
 									{hovered.type !== "road" &&
 										grid &&
@@ -345,7 +347,11 @@ export default function UrbekOptimizer() {
 									<span style={{ color: "#e8e0d4", fontWeight: 600 }}>
 										{t.replace(/_/g, " ")}
 									</span>
-									{w > 1 && <span style={{ color: "#4b5260" }}>{w}×{h}</span>}
+									{w > 1 && (
+										<span style={{ color: "#4b5260" }}>
+											{w}×{h}
+										</span>
+									)}
 									<span
 										style={{
 											color: "#4b5260",

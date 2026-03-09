@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { createOptimizationJob, waitForOptimizationResult } from "./api";
 import { Btn, Lab, NI, Panel, Row } from "./components";
 import DEFAULT_DEFS from "./defs";
-import { getFp, isActive, runOptimizer } from "./engine";
+import { getFp, isActive } from "./engine";
 import {
 	computeStats,
 	getAllRes,
@@ -45,6 +46,7 @@ export default function UrbekOptimizer() {
 	const [error, setError] = useState<string | null>(null);
 	const [elapsed, setElapsed] = useState<number | null>(null);
 	const [showInactive, setShowInactive] = useState(false);
+	const [runStartedAt, setRunStartedAt] = useState<number | null>(null);
 	const logRef = useRef<HTMLDivElement | null>(null);
 
 	const defs = useMemo<BuildingDefs>(() => {
@@ -71,20 +73,43 @@ export default function UrbekOptimizer() {
 		if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
 	}, [logLines]);
 
-	const handleRun = useCallback(() => {
+	useEffect(() => {
+		if (!running || runStartedAt == null) return;
+		const id = window.setInterval(() => {
+			setElapsed(performance.now() - runStartedAt);
+		}, 100);
+		return () => window.clearInterval(id);
+	}, [running, runStartedAt]);
+
+	const handleRun = async () => {
+		const startedAt = performance.now();
 		setRunning(true);
+		setError(null);
+		setRunStartedAt(startedAt);
+		setElapsed(0);
 		setLogLines(["Starting..."]);
-		setTimeout(() => {
-			const t0 = performance.now();
-			const result = runOptimizer(width, height, defs);
-			const dt = performance.now() - t0;
-			setGrid(result.grid);
-			setLogLines(result.log);
-			setStats(computeStats(result.grid, defs));
-			setElapsed(dt);
+		try {
+			const job = await createOptimizationJob({ width, height, defs });
+			setLogLines([`Job ${job.jobId.slice(0, 8)} queued...`]);
+			const state = await waitForOptimizationResult(job.jobId);
+			if (state.status === "failed" || !state.result) {
+				throw new Error(state.error || "Optimization failed");
+			}
+			setGrid(state.result.grid);
+			setLogLines(state.result.log);
+			setStats(computeStats(state.result.grid, defs));
+			setElapsed(performance.now() - startedAt);
+		} catch (e) {
+			setError(e instanceof Error ? e.message : "Unknown optimization error");
+			setLogLines([]);
+			setGrid(null);
+			setStats(null);
+			setElapsed(null);
+		} finally {
 			setRunning(false);
-		}, 30);
-	}, [width, height, defs]);
+			setRunStartedAt(null);
+		}
+	};
 
 	const cellSize = grid
 		? Math.max(
@@ -177,7 +202,7 @@ export default function UrbekOptimizer() {
 				<Lab text="H">
 					<NI value={height} onChange={setHeight} min={1} max={48} />
 				</Lab>
-				<Btn onClick={handleRun} disabled={running} bg="#2563eb">
+				<Btn onClick={() => void handleRun()} disabled={running} bg="#2563eb">
 					{running ? "⏳ …" : "▶ Optimize"}
 				</Btn>
 				<Btn
@@ -186,6 +211,8 @@ export default function UrbekOptimizer() {
 						setStats(null);
 						setLogLines([]);
 						setElapsed(null);
+						setError(null);
+						setRunStartedAt(null);
 					}}
 					bg="#374151"
 				>

@@ -62,7 +62,7 @@ const DEFAULT_DEFS: BuildingDefs = {
 		],
 	},
 	orchard: {
-		production: { fruit: 32 },
+		production: { food: 32 },
 		consumption: { work: 5, skilled_work: 7 },
 		constraints: { road_distance_max: 5 },
 		requirements: [

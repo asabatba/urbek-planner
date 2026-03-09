@@ -4,9 +4,16 @@
 	"version": "0.0.0",
 	"type": "module",
 	"scripts": {
-		"dev": "vite",
-		"build": "vite build",
-		"preview": "vite preview"
+		"dev": "node ./scripts/dev.mjs",
+		"dev:client": "vite",
+		"dev:server": "go run ./cmd/server",
+		"build": "npm run build:client && npm run build:server",
+		"build:client": "vite build",
+		"build:server": "go build ./cmd/server",
+		"preview": "vite preview",
+		"test": "npm run test:frontend && npm run test:backend",
+		"test:frontend": "node --experimental-strip-types ./scripts/run-frontend-tests.mjs",
+		"test:backend": "pwsh -NoProfile -File ./scripts/test-backend.ps1"
 	},
 	"dependencies": {
 		"react": "^19.2.4",

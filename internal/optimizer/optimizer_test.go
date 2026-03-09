@@ -58,6 +58,24 @@ func TestIsActiveCountRequirement(t *testing.T) {
 	}
 }
 
+func TestIsActiveIgnoresBuildRequirements(t *testing.T) {
+	defs := BuildingDefs{
+		"farm_house": {
+			Production: ResourceMap{"food": 100},
+			Requirements: []BuildingRequirement{
+				{Type: "count", Target: "farm", Radius: 1, Operator: ">=", Value: 1},
+			},
+		},
+	}
+
+	p := prepare(defs)
+	grid := makeGrid(1, 1)
+	placeBuilding(grid, p, "farm_house", 0, 0)
+	if !IsActive(grid, defs, "farm_house", 0, 0) {
+		t.Fatal("expected build requirements to be separate from active checks")
+	}
+}
+
 func TestIsActiveRoadDistance(t *testing.T) {
 	dist := 1
 	defs := BuildingDefs{
@@ -76,7 +94,30 @@ func TestIsActiveRoadDistance(t *testing.T) {
 	}
 }
 
-func TestStabilizeGridRemovesInactiveCascades(t *testing.T) {
+func TestCanPlaceOnEmptyRejectsUnmetRequirements(t *testing.T) {
+	defs := BuildingDefs{
+		"farm": {Production: ResourceMap{"food": 22}},
+		"farm_house": {
+			Production: ResourceMap{"food": 100},
+			Requirements: []BuildingRequirement{
+				{Type: "count", Target: "farm", Radius: 1, Operator: ">=", Value: 1},
+			},
+		},
+	}
+
+	p := prepare(defs)
+	grid := makeGrid(2, 1)
+	if canPlaceOnEmpty(grid, p, "farm_house", 0, 0, 2, 1) {
+		t.Fatal("expected placement to reject unmet requirements")
+	}
+
+	placeBuilding(grid, p, "farm", 0, 1)
+	if !canPlaceOnEmpty(grid, p, "farm_house", 0, 0, 2, 1) {
+		t.Fatal("expected placement to allow satisfied requirements")
+	}
+}
+
+func TestStabilizeGridRemovesInvalidCascades(t *testing.T) {
 	zero := 0
 	defs := BuildingDefs{
 		"farm": {

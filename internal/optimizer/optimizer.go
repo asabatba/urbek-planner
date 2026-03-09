@@ -224,6 +224,29 @@ func checkOp(actual int, op string, expected int) bool {
 	}
 }
 
+func meetsRequirementsPrepared(grid Grid, p prepared, buildingType string, r, c int) bool {
+	def, ok := p.defs[buildingType]
+	if !ok {
+		return false
+	}
+	fp := getFootprint(p, buildingType)
+	for _, req := range def.Requirements {
+		switch req.Type {
+		case "count":
+			selfAnchor := [2]int{r, c}
+			count := countInRadius(grid, req.Target, r, c, fp.W, fp.H, req.Radius, &selfAnchor)
+			if !checkOp(count, req.Operator, req.Value) {
+				return false
+			}
+		case "environment":
+			continue
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func IsActive(grid Grid, defs BuildingDefs, buildingType string, r, c int) bool {
 	p := prepare(defs)
 	return isActivePrepared(grid, p, buildingType, r, c)
@@ -238,15 +261,6 @@ func isActivePrepared(grid Grid, p prepared, buildingType string, r, c int) bool
 	if def.Constraints != nil && def.Constraints.RoadDistanceMax != nil {
 		if nearestRoadDist(grid, r, c, fp.W, fp.H) > *def.Constraints.RoadDistanceMax {
 			return false
-		}
-	}
-	for _, req := range def.Requirements {
-		if req.Type == "count" {
-			selfAnchor := [2]int{r, c}
-			count := countInRadius(grid, req.Target, r, c, fp.W, fp.H, req.Radius, &selfAnchor)
-			if !checkOp(count, req.Operator, req.Value) {
-				return false
-			}
 		}
 	}
 	return true
@@ -290,7 +304,8 @@ func stabilizeGrid(grid Grid, p prepared) bool {
 					continue
 				}
 				seen[key] = struct{}{}
-				if !isActivePrepared(grid, p, cell.Type, cell.Anchor[0], cell.Anchor[1]) {
+				if !meetsRequirementsPrepared(grid, p, cell.Type, cell.Anchor[0], cell.Anchor[1]) ||
+					!isActivePrepared(grid, p, cell.Type, cell.Anchor[0], cell.Anchor[1]) {
 					toRemove = append(toRemove, cell.Anchor)
 				}
 			}
@@ -322,6 +337,11 @@ func canPlaceOnEmpty(grid Grid, p prepared, buildingType string, r, c, width, he
 				return false
 			}
 		}
+	}
+	placeBuilding(grid, p, buildingType, r, c)
+	defer removeBuilding(grid, p, r, c)
+	if !meetsRequirementsPrepared(grid, p, buildingType, r, c) {
+		return false
 	}
 	return true
 }
@@ -500,6 +520,9 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 						continue
 					}
 					grid[r][c] = &GridCell{Type: nextType, Anchor: [2]int{r, c}}
+					if !meetsRequirementsPrepared(grid, p, nextType, r, c) {
+						continue
+					}
 					delta := stabilizedNeighborhoodScore(grid, p, r, c, p.maxRadius) - before
 					if delta > bestDelta {
 						bestDelta = delta
@@ -550,6 +573,16 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 						}
 					}
 					placeBuilding(grid, p, buildingType, r, c)
+					if !meetsRequirementsPrepared(grid, p, buildingType, r, c) {
+						index := 0
+						for dr := 0; dr < fp.H; dr++ {
+							for dc := 0; dc < fp.W; dc++ {
+								grid[r+dr][c+dc] = saved[index]
+								index++
+							}
+						}
+						continue
+					}
 					after := stabilizedNeighborhoodScore(grid, p, r, c, evalR)
 					if after > before {
 						stabilizeGrid(grid, p)
@@ -656,6 +689,9 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 					continue
 				}
 				grid[r][c] = &GridCell{Type: nextType, Anchor: [2]int{r, c}}
+				if !meetsRequirementsPrepared(grid, p, nextType, r, c) {
+					continue
+				}
 				delta := stabilizedNeighborhoodScore(grid, p, r, c, p.maxRadius) - before
 				if delta > bestDelta {
 					bestDelta = delta

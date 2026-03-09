@@ -147,6 +147,29 @@ function checkOp(
 	}
 }
 
+function meetsRequirements(
+	grid: Grid,
+	defs: BuildingDefs,
+	type: string,
+	r: number,
+	c: number,
+): boolean {
+	const def = defs[type];
+	if (!def) return false;
+	const { w, h } = getFp(defs, type);
+	if (!def.requirements) return true;
+	for (const req of def.requirements) {
+		if (req.type === "count") {
+			const cnt = countInRadius(grid, req.target, r, c, w, h, req.radius, [r, c]);
+			if (!checkOp(cnt, req.operator, req.value)) return false;
+			continue;
+		}
+		if (req.type === "environment") continue;
+		return false;
+	}
+	return true;
+}
+
 export function isActive(
 	grid: Grid,
 	defs: BuildingDefs,
@@ -161,14 +184,6 @@ export function isActive(
 		if (nearestRoadDist(grid, r, c, w, h) > def.constraints.road_distance_max) {
 			return false;
 		}
-	}
-	if (!def.requirements) return true;
-	for (const req of def.requirements) {
-		if (req.type === "count") {
-			const cnt = countInRadius(grid, req.target, r, c, w, h, req.radius, [r, c]);
-			if (!checkOp(cnt, req.operator, req.value)) return false;
-		}
-		if (req.type === "environment") continue;
 	}
 	return true;
 }
@@ -242,7 +257,10 @@ function stabilizeGrid(grid: Grid, defs: BuildingDefs): boolean {
 				const key = cell.anchor[0] * 10000 + cell.anchor[1];
 				if (seen.has(key)) continue;
 				seen.add(key);
-				if (!isActive(grid, defs, cell.type, cell.anchor[0], cell.anchor[1])) {
+				if (
+					!meetsRequirements(grid, defs, cell.type, cell.anchor[0], cell.anchor[1]) ||
+					!isActive(grid, defs, cell.type, cell.anchor[0], cell.anchor[1])
+				) {
 					toRemove.push(cell.anchor);
 				}
 			}
@@ -281,6 +299,10 @@ function canPlaceOnEmpty(
 			if (grid[r + dr][c + dc] !== null) return false;
 		}
 	}
+	placeBuilding(grid, defs, type, r, c);
+	const allowed = meetsRequirements(grid, defs, type, r, c);
+	removeBuilding(grid, defs, r, c);
+	if (!allowed) return false;
 	return true;
 }
 
@@ -428,6 +450,7 @@ export function runOptimizer(
 				for (const nt of types1x1) {
 					if (nt === oldType) continue;
 					grid[r][c] = { type: nt, anchor: [r, c] };
+					if (!meetsRequirements(grid, defs, nt, r, c)) continue;
 					const delta =
 						stabilizedNeighborhoodScore(grid, defs, r, c, maxR) - before;
 					if (delta > bestDelta) {
@@ -478,6 +501,15 @@ export function runOptimizer(
 						for (let dc = 0; dc < bFp.w; dc++) grid[r + dr][c + dc] = null;
 					}
 					placeBuilding(grid, defs, bType, r, c);
+					if (!meetsRequirements(grid, defs, bType, r, c)) {
+						let i = 0;
+						for (let dr = 0; dr < bFp.h; dr++) {
+							for (let dc = 0; dc < bFp.w; dc++) {
+								grid[r + dr][c + dc] = saved[i++];
+							}
+						}
+						continue;
+					}
 					const after = stabilizedNeighborhoodScore(grid, defs, r, c, evalR);
 
 					if (after > before) {
@@ -587,6 +619,7 @@ export function runOptimizer(
 			for (const nt of types1x1) {
 				if (nt === oldType) continue;
 				grid[r][c] = { type: nt, anchor: [r, c] };
+				if (!meetsRequirements(grid, defs, nt, r, c)) continue;
 				const d = stabilizedNeighborhoodScore(grid, defs, r, c, maxR) - before;
 				if (d > bestD) {
 					bestD = d;

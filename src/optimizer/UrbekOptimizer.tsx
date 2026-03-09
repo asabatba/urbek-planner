@@ -34,8 +34,8 @@ function sanitizeDefsValue(value: unknown): BuildingDefs | null {
 }
 
 export default function UrbekOptimizer() {
-	const [width, setWidth] = useState(24);
-	const [height, setHeight] = useState(24);
+	const [width, setWidth] = useState(15);
+	const [height, setHeight] = useState(15);
 	const [grid, setGrid] = useState<Grid | null>(null);
 	const [stats, setStats] = useState<Stats | null>(null);
 	const [running, setRunning] = useState(false);

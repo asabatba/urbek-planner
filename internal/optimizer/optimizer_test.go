@@ -66,6 +66,28 @@ func frontendLikeDefs() BuildingDefs {
 				{Type: "count", Target: "farm", Radius: 3, Operator: ">=", Value: 12},
 			},
 		},
+		"tenant_farmer": {
+			Production: ResourceMap{"food": 75},
+			Storage:    ResourceMap{"food": 50},
+			Residents:  10,
+			Happiness:  1,
+			Requirements: []BuildingRequirement{
+				{Type: "count", Target: "tenant_farmer", Radius: 1, Operator: "<=", Value: 5},
+				{Type: "count", Target: "farm", Radius: 1, Operator: ">=", Value: 3},
+			},
+		},
+		"landlord_house": {
+			Footprint:   &Footprint{W: 2, H: 2},
+			Production:  ResourceMap{"food": 300},
+			Storage:     ResourceMap{"food": 200},
+			Consumption: ResourceMap{"work": 100},
+			Residents:   10,
+			Happiness:   11,
+			Requirements: []BuildingRequirement{
+				{Type: "count", Target: "landlord_house", Radius: 8, Operator: "=", Value: 0},
+				{Type: "count", Target: "tenant_farmer", Radius: 5, Operator: ">=", Value: 4},
+			},
+		},
 		"orchard": {
 			Production:  ResourceMap{"food": 32},
 			Consumption: ResourceMap{"work": 5, "skilled_work": 7},
@@ -97,6 +119,14 @@ func frontendLikeDefs() BuildingDefs {
 			},
 		},
 	}
+}
+
+func cloneDefs(defs BuildingDefs) BuildingDefs {
+	next := make(BuildingDefs, len(defs))
+	for key, def := range defs {
+		next[key] = def
+	}
+	return next
 }
 
 func parseLoggedScore(t *testing.T, line string) float64 {
@@ -454,6 +484,29 @@ func TestRunFrontend15x15DoesNotCollapseToSparseInvalidLayout(t *testing.T) {
 	}
 	if finalScore+1e-9 < convergedScore {
 		t.Fatalf("expected final cleanup to preserve or improve score, converged=%.2f final=%.2f", convergedScore, finalScore)
+	}
+}
+
+func TestRunEnabledOptionalBranchDoesNotLowerBestScore(t *testing.T) {
+	withTenants := frontendLikeDefs()
+	withoutTenants := cloneDefs(withTenants)
+	delete(withoutTenants, "tenant_farmer")
+	delete(withoutTenants, "landlord_house")
+
+	withResult, err := Run(15, 15, withTenants)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withoutResult, err := Run(15, 15, withoutTenants)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if withResult.Score < withoutResult.Score {
+		t.Fatalf("expected enabled tenant branch to preserve the best score, with=%.0f without=%.0f", withResult.Score, withoutResult.Score)
+	}
+	if len(withResult.Log) == 0 || !strings.HasPrefix(withResult.Log[0], "Strategy: ") {
+		t.Fatalf("expected winning alternative strategy to be surfaced in logs: %+v", withResult.Log)
 	}
 }
 

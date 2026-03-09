@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 )
 
 type ResourceMap map[string]int
@@ -1015,14 +1016,140 @@ func buildResultMetadata(grid Grid, p prepared, width, height int) (ResultStats,
 	return stats, countList, buildingStates
 }
 
-func Run(width, height int, defs BuildingDefs) (Result, error) {
-	if width < 1 || height < 1 {
-		return Result{}, fmt.Errorf("width and height must be at least 1")
+type strategyCandidate struct {
+	label string
+	defs  BuildingDefs
+}
+
+func buildStrategyCandidates(defs BuildingDefs) []strategyCandidate {
+	keys := make([]string, 0, len(defs))
+	for key := range defs {
+		keys = append(keys, key)
 	}
-	normalized, err := normalizeDefs(defs)
-	if err != nil {
-		return Result{}, err
+	sort.Strings(keys)
+
+	dependents := map[string][]string{}
+	for key, def := range defs {
+		for _, req := range def.Requirements {
+			if req.Type != "count" {
+				continue
+			}
+			if _, ok := defs[req.Target]; !ok {
+				continue
+			}
+			dependents[req.Target] = append(dependents[req.Target], key)
+		}
 	}
+	for target := range dependents {
+		sort.Strings(dependents[target])
+	}
+
+	candidates := []strategyCandidate{{defs: defs}}
+	seen := map[string]struct{}{}
+	for _, key := range keys {
+		if len(dependents[key]) == 0 {
+			continue
+		}
+		queue := []string{key}
+		excluded := map[string]struct{}{}
+		for len(queue) > 0 {
+			current := queue[len(queue)-1]
+			queue = queue[:len(queue)-1]
+			if _, ok := excluded[current]; ok {
+				continue
+			}
+			excluded[current] = struct{}{}
+			for _, next := range dependents[current] {
+				if _, ok := excluded[next]; ok {
+					continue
+				}
+				queue = append(queue, next)
+			}
+		}
+
+		excludedKeys := make([]string, 0, len(excluded))
+		for excludedKey := range excluded {
+			excludedKeys = append(excludedKeys, excludedKey)
+		}
+		sort.Strings(excludedKeys)
+		if len(excludedKeys) == 0 || len(excludedKeys) == len(defs) {
+			continue
+		}
+		seenKey := strings.Join(excludedKeys, "|")
+		if _, ok := seen[seenKey]; ok {
+			continue
+		}
+		seen[seenKey] = struct{}{}
+
+		nextDefs := make(BuildingDefs, len(defs)-len(excludedKeys))
+		for _, currentKey := range keys {
+			if _, skip := excluded[currentKey]; skip {
+				continue
+			}
+			nextDefs[currentKey] = defs[currentKey]
+		}
+		if len(nextDefs) == 0 {
+			continue
+		}
+
+		candidates = append(candidates, strategyCandidate{
+			label: fmt.Sprintf("exclude %s", strings.Join(excludedKeys, ", ")),
+			defs:  nextDefs,
+		})
+	}
+
+	return candidates
+}
+
+func resultOccupiedTiles(result Result) int {
+	tiles := 0
+	for r := range result.Grid {
+		for c := range result.Grid[r] {
+			cell := result.Grid[r][c]
+			if cell == nil || cell.Type == "road" {
+				continue
+			}
+			tiles++
+		}
+	}
+	return tiles
+}
+
+func compareFloat(a, b float64) int {
+	const epsilon = 1e-9
+	if math.Abs(a-b) <= epsilon {
+		return 0
+	}
+	if a > b {
+		return 1
+	}
+	return -1
+}
+
+func compareResults(a, b Result) int {
+	if cmp := compareFloat(a.Score, b.Score); cmp != 0 {
+		return cmp
+	}
+	aTiles := resultOccupiedTiles(a)
+	bTiles := resultOccupiedTiles(b)
+	if aTiles != bTiles {
+		if aTiles > bTiles {
+			return 1
+		}
+		return -1
+	}
+	aDensity := 0.0
+	if aTiles > 0 {
+		aDensity = a.Score / float64(aTiles)
+	}
+	bDensity := 0.0
+	if bTiles > 0 {
+		bDensity = b.Score / float64(bTiles)
+	}
+	return compareFloat(aDensity, bDensity)
+}
+
+func runSingle(width, height int, normalized BuildingDefs) (Result, error) {
 	p := prepare(normalized)
 	state := newOptimizerState(width, height, p)
 	logLines := []string{}
@@ -1267,6 +1394,42 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 		Counts:         counts,
 		BuildingStates: buildingStates,
 	}, nil
+}
+
+func Run(width, height int, defs BuildingDefs) (Result, error) {
+	if width < 1 || height < 1 {
+		return Result{}, fmt.Errorf("width and height must be at least 1")
+	}
+	normalized, err := normalizeDefs(defs)
+	if err != nil {
+		return Result{}, err
+	}
+
+	candidates := buildStrategyCandidates(normalized)
+	var best Result
+	bestLabel := ""
+	haveBest := false
+	for _, candidate := range candidates {
+		result, err := runSingle(width, height, candidate.defs)
+		if err != nil {
+			if candidate.label == "" {
+				return Result{}, err
+			}
+			continue
+		}
+		if !haveBest || compareResults(result, best) > 0 || (compareResults(result, best) == 0 && candidate.label < bestLabel) {
+			best = result
+			bestLabel = candidate.label
+			haveBest = true
+		}
+	}
+	if !haveBest {
+		return Result{}, fmt.Errorf("no viable optimization strategy")
+	}
+	if bestLabel != "" {
+		best.Log = append([]string{fmt.Sprintf("Strategy: %s", bestLabel)}, best.Log...)
+	}
+	return best, nil
 }
 
 func cloneGrid(grid Grid) Grid {

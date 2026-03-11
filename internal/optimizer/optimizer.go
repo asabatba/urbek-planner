@@ -1103,6 +1103,12 @@ type strategyCandidate struct {
 	defs  BuildingDefs
 }
 
+type baseCandidate struct {
+	label        string
+	baseBuilding string
+	defs         BuildingDefs
+}
+
 func buildStrategyCandidates(defs BuildingDefs) []strategyCandidate {
 	keys := make([]string, 0, len(defs))
 	for key := range defs {
@@ -1183,6 +1189,61 @@ func buildStrategyCandidates(defs BuildingDefs) []strategyCandidate {
 	return candidates
 }
 
+func buildBaseCandidates(defs BuildingDefs) []baseCandidate {
+	p := prepare(defs)
+	noReqPositive1x1 := make([]string, 0, len(defs))
+	for key, def := range defs {
+		if len(def.Requirements) != 0 {
+			continue
+		}
+		fp := getFootprint(p, key)
+		if fp != (Footprint{W: 1, H: 1}) {
+			continue
+		}
+		if p.metaByKey[key].netTarget <= 0 {
+			continue
+		}
+		noReqPositive1x1 = append(noReqPositive1x1, key)
+	}
+	sort.SliceStable(noReqPositive1x1, func(i, j int) bool {
+		return compareBuildingMeta(p.metaByKey[noReqPositive1x1[i]], p.metaByKey[noReqPositive1x1[j]]) > 0
+	})
+	if len(noReqPositive1x1) == 0 {
+		return []baseCandidate{{defs: defs}}
+	}
+
+	candidates := make([]baseCandidate, 0, len(noReqPositive1x1))
+	for index, buildingType := range noReqPositive1x1 {
+		candidateDefs := make(BuildingDefs, len(defs))
+		for key, def := range defs {
+			candidateDefs[key] = def
+		}
+		for _, otherType := range noReqPositive1x1 {
+			if otherType == buildingType {
+				continue
+			}
+			delete(candidateDefs, otherType)
+		}
+		candidate := baseCandidate{baseBuilding: buildingType, defs: candidateDefs}
+		if index != 0 {
+			candidate.label = fmt.Sprintf("base %s", buildingType)
+		}
+		candidates = append(candidates, candidate)
+	}
+	return candidates
+}
+
+func joinCandidateLabels(parts ...string) string {
+	labels := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if part == "" {
+			continue
+		}
+		labels = append(labels, part)
+	}
+	return strings.Join(labels, " | ")
+}
+
 func resultOccupiedTiles(result Result) int {
 	tiles := 0
 	for r := range result.Grid {
@@ -1231,7 +1292,7 @@ func compareResults(a, b Result) int {
 	return compareFloat(aDensity, bDensity)
 }
 
-func runSingle(width, height int, normalized BuildingDefs) (Result, error) {
+func runSingle(width, height int, normalized BuildingDefs, baseBuilding string) (Result, error) {
 	p := prepare(normalized)
 	state := newOptimizerState(width, height, p)
 	logLines := []string{}
@@ -1246,15 +1307,11 @@ func runSingle(width, height int, normalized BuildingDefs) (Result, error) {
 	sort.Strings(types)
 
 	types1x1 := make([]string, 0, len(types))
-	noReq1x1 := []string{}
 	bigTypes := []string{}
 	for _, buildingType := range types {
 		fp := getFootprint(p, buildingType)
 		if fp.W == 1 && fp.H == 1 {
 			types1x1 = append(types1x1, buildingType)
-			if len(normalized[buildingType].Requirements) == 0 {
-				noReq1x1 = append(noReq1x1, buildingType)
-			}
 		} else {
 			bigTypes = append(bigTypes, buildingType)
 		}
@@ -1264,25 +1321,23 @@ func runSingle(width, height int, normalized BuildingDefs) (Result, error) {
 			return compareBuildingMeta(p.metaByKey[items[i]], p.metaByKey[items[j]]) > 0
 		})
 	}
-	sortByScore(noReq1x1)
 	sortByScore(bigTypes)
 	allTypes := append(append([]string{}, bigTypes...), types1x1...)
 
 	addLog("Phase 0: Roads")
 	state.placeRoads()
 
-	if len(noReq1x1) > 0 {
-		bestBase := noReq1x1[0]
+	if baseBuilding != "" {
 		addLog(fmt.Sprintf(
 			"Phase 1: Fill base -> %s (%s net %s)",
-			bestBase,
-			formatScore(float64(p.metaByKey[bestBase].netTarget)),
+			baseBuilding,
+			formatScore(float64(p.metaByKey[baseBuilding].netTarget)),
 			p.objective.PrimaryResource,
 		))
 		for r := 0; r < height; r++ {
 			for c := 0; c < width; c++ {
 				if state.grid[r][c] == nil {
-					state.addBuilding(nil, bestBase, r, c)
+					state.addBuilding(nil, baseBuilding, r, c)
 				}
 			}
 		}
@@ -1488,8 +1543,30 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 	}
 	if workerCount <= 1 {
 		for index, candidate := range candidates {
-			result, err := runSingle(width, height, candidate.defs)
-			results[index] = candidateResult{index: index, result: result, err: err}
+			baseCandidates := buildBaseCandidates(candidate.defs)
+			bestLabel := ""
+			haveBestForStrategy := false
+			var bestResult Result
+			for _, base := range baseCandidates {
+				result, err := runSingle(width, height, base.defs, base.baseBuilding)
+				if err != nil {
+					results[index] = candidateResult{index: index, err: err}
+					haveBestForStrategy = false
+					break
+				}
+				label := joinCandidateLabels(candidate.label, base.label)
+				if !haveBestForStrategy || compareResults(result, bestResult) > 0 || (compareResults(result, bestResult) == 0 && label < bestLabel) {
+					bestResult = result
+					bestLabel = label
+					haveBestForStrategy = true
+				}
+			}
+			if haveBestForStrategy {
+				if bestLabel != "" {
+					bestResult.Log = append([]string{fmt.Sprintf("Strategy: %s", bestLabel)}, bestResult.Log...)
+				}
+				results[index] = candidateResult{index: index, result: bestResult}
+			}
 		}
 	} else {
 		jobs := make(chan int, len(candidates))
@@ -1499,8 +1576,31 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 			go func() {
 				defer wg.Done()
 				for index := range jobs {
-					result, err := runSingle(width, height, candidates[index].defs)
-					results[index] = candidateResult{index: index, result: result, err: err}
+					candidate := candidates[index]
+					baseCandidates := buildBaseCandidates(candidate.defs)
+					bestLabel := ""
+					haveBestForStrategy := false
+					var bestResult Result
+					for _, base := range baseCandidates {
+						result, err := runSingle(width, height, base.defs, base.baseBuilding)
+						if err != nil {
+							results[index] = candidateResult{index: index, err: err}
+							haveBestForStrategy = false
+							break
+						}
+						label := joinCandidateLabels(candidate.label, base.label)
+						if !haveBestForStrategy || compareResults(result, bestResult) > 0 || (compareResults(result, bestResult) == 0 && label < bestLabel) {
+							bestResult = result
+							bestLabel = label
+							haveBestForStrategy = true
+						}
+					}
+					if haveBestForStrategy {
+						if bestLabel != "" {
+							bestResult.Log = append([]string{fmt.Sprintf("Strategy: %s", bestLabel)}, bestResult.Log...)
+						}
+						results[index] = candidateResult{index: index, result: bestResult}
+					}
 				}
 			}()
 		}
@@ -1530,9 +1630,6 @@ func Run(width, height int, defs BuildingDefs) (Result, error) {
 	}
 	if !haveBest {
 		return Result{}, fmt.Errorf("no viable optimization strategy")
-	}
-	if bestLabel != "" {
-		best.Log = append([]string{fmt.Sprintf("Strategy: %s", bestLabel)}, best.Log...)
 	}
 	return best, nil
 }

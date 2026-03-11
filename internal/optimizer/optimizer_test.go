@@ -129,6 +129,15 @@ func cloneDefs(defs BuildingDefs) BuildingDefs {
 	return next
 }
 
+func resultCount(result Result, buildingType string) int {
+	for _, count := range result.Counts {
+		if count.Type == buildingType {
+			return count.Count
+		}
+	}
+	return 0
+}
+
 func parseLoggedScore(t *testing.T, line string) float64 {
 	t.Helper()
 	idx := strings.LastIndex(line, "-> ")
@@ -510,6 +519,37 @@ func TestRunEnabledOptionalBranchDoesNotLowerBestScore(t *testing.T) {
 	}
 }
 
+func TestRunHighFoodNoRequirementBaseDoesNotTrapSearch(t *testing.T) {
+	withBonus := frontendLikeDefs()
+	withBonus["bonus_food"] = BuildingDef{
+		Production:  ResourceMap{"food": 24},
+		Consumption: ResourceMap{},
+		Storage:     ResourceMap{},
+		Requirements: []BuildingRequirement{},
+	}
+	withoutBonus := cloneDefs(withBonus)
+	delete(withoutBonus, "bonus_food")
+
+	withResult, err := Run(15, 15, withBonus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withoutResult, err := Run(15, 15, withoutBonus)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if withResult.Score < withoutResult.Score {
+		t.Fatalf("expected bonus base candidate to preserve best score, with=%.0f without=%.0f", withResult.Score, withoutResult.Score)
+	}
+	if resultCount(withResult, "bonus_food") >= resultCount(withResult, "farm") {
+		t.Fatalf("expected farm-based layout to beat bonus monoculture, counts=%+v", withResult.Counts)
+	}
+	if len(withResult.Log) == 0 || withResult.Log[0] != "Strategy: exclude landlord_house, tenant_farmer | base farm" {
+		t.Fatalf("expected winning base seed to be surfaced in logs: %+v", withResult.Log)
+	}
+}
+
 func TestRunFrontendBaselineScores(t *testing.T) {
 	defs := frontendLikeDefs()
 	cases := []struct {
@@ -551,39 +591,43 @@ func TestRunParityFixtures(t *testing.T) {
 			name:  "12x12",
 			w:     12,
 			h:     12,
-			score: 3840,
+			score: 8708,
 			log: []string{
+				"Strategy: exclude landlord_house, tenant_farmer | base farm",
 				"Phase 0: Roads",
-				"Phase 1: Fill base -> red_orchard (32.00 net food)",
-				"  Base score: 3840.00",
+				"Phase 1: Fill base -> farm (14.00 net food)",
+				"  Base score: 1680.00",
 				"Phase 2: Marginal upgrades (1x1 swaps + 2x2 promotions)",
-				"  Converged after 1 passes -> 3840.00",
+				"  Pass 3: 8708.00",
+				"  Converged after 4 passes -> 8708.00",
 				"Phase 3: Pairwise swaps",
-				"  0 swaps -> 3840.00",
+				"  0 swaps -> 8708.00",
 				"Phase 4: Final cleanup",
-				"  0 final replacements, 0 refills, 0 saturations -> 3840.00",
+				"  0 final replacements, 0 refills, 0 saturations -> 8708.00",
 				"Done",
 			},
-			hash: "ad95c273075f52fee34d7c12c388c30bf29a0915c91a0befa70cfdbfec2b06f4",
+			hash: "f0a36f2c82ccb4caa3af25a8997c5941008eb25859197946fefa4ca849f66f56",
 		},
 		{
 			name:  "16x16",
 			w:     16,
 			h:     16,
-			score: 7168,
+			score: 13786,
 			log: []string{
+				"Strategy: exclude landlord_house, tenant_farmer | base farm",
 				"Phase 0: Roads",
-				"Phase 1: Fill base -> red_orchard (32.00 net food)",
-				"  Base score: 7168.00",
+				"Phase 1: Fill base -> farm (14.00 net food)",
+				"  Base score: 3136.00",
 				"Phase 2: Marginal upgrades (1x1 swaps + 2x2 promotions)",
-				"  Converged after 1 passes -> 7168.00",
+				"  Pass 3: 13786.00",
+				"  Converged after 3 passes -> 13786.00",
 				"Phase 3: Pairwise swaps",
-				"  0 swaps -> 7168.00",
+				"  0 swaps -> 13786.00",
 				"Phase 4: Final cleanup",
-				"  0 final replacements, 0 refills, 0 saturations -> 7168.00",
+				"  0 final replacements, 0 refills, 0 saturations -> 13786.00",
 				"Done",
 			},
-			hash: "b9f093c08bd0533a94155ad4bf280070e606dd8713050ca232b2408dc5b1412f",
+			hash: "9210b910360865d387ea06c98f41d719f04b2b7f367465e56ce1251f56466f0f",
 		},
 	}
 

@@ -5,6 +5,7 @@ const DEFAULT_DEFS: BuildingDefs = {
 		production: { food: 14 },
 		consumption: { work: 5 },
 		constraints: { road_distance_max: 5 },
+		appearance: { color: "#d4a017", mark: "🌾" },
 	},
 	farm_house: {
 		production: { food: 100 },
@@ -20,6 +21,7 @@ const DEFAULT_DEFS: BuildingDefs = {
 			},
 			{ type: "count", target: "farm", radius: 3, operator: ">=", value: 12 },
 		],
+		appearance: { color: "#e07b30", mark: "🏠" },
 	},
 	tenant_farmer: {
 		production: { food: 75 },
@@ -36,6 +38,7 @@ const DEFAULT_DEFS: BuildingDefs = {
 			},
 			{ type: "count", target: "farm", radius: 1, operator: ">=", value: 3 },
 		],
+		appearance: { color: "#a0522d", mark: "TF" },
 	},
 	landlord_house: {
 		footprint: { w: 2, h: 2 },
@@ -60,6 +63,7 @@ const DEFAULT_DEFS: BuildingDefs = {
 				value: 4,
 			},
 		],
+		appearance: { color: "#c0392b", mark: "🏛️" },
 	},
 	orchard: {
 		production: { food: 32 },
@@ -81,6 +85,7 @@ const DEFAULT_DEFS: BuildingDefs = {
 				value: 1,
 			},
 		],
+		appearance: { color: "#27ae60", mark: "🍎" },
 	},
 	grain_silo: {
 		footprint: { w: 2, h: 2 },
@@ -110,6 +115,7 @@ const DEFAULT_DEFS: BuildingDefs = {
 				value: 2,
 			},
 		],
+		appearance: { color: "#7f8c8d", mark: "GS" },
 	},
 	fruit_processor: {
 		footprint: { w: 2, h: 2 },
@@ -138,6 +144,7 @@ const DEFAULT_DEFS: BuildingDefs = {
 				value: 0,
 			},
 		],
+		appearance: { color: "#8e44ad", mark: "🏭" },
 	},
 };
 

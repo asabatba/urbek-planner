@@ -1,38 +1,46 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createOptimizationJob, waitForOptimizationResult } from "./api";
 import { Btn, Lab, NI, Panel, Row } from "./components";
+import {
+	cloneBuildingDef,
+	createEmptyBuildingDef,
+	createUniqueBuildingKey,
+	normalizeDefsInput,
+	resolveBuildingAppearance,
+} from "./config";
 import DEFAULT_DEFS from "./defs";
 import { assignInlineVars } from "./inline-vars";
 import { themeClass, vars } from "./theme.css";
 import type {
 	BuildingCount,
+	BuildingDef,
 	BuildingDefs,
 	Grid,
 	HoveredCell,
 	Stats,
 } from "./types";
 import * as styles from "./UrbekOptimizer.css";
-import { getAllRes, getFootprint, makeColorMap } from "./view-model";
+import {
+	getAllRes,
+	getFootprint,
+	makeColorMap,
+	makeMarkMap,
+} from "./view-model";
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === "object" && value !== null;
-}
-
-function sanitizeDefsValue(value: unknown): BuildingDefs | null {
-	if (!isRecord(value)) return null;
-	const sanitized: BuildingDefs = {};
-	for (const [key, defValue] of Object.entries(value)) {
-		if (!isRecord(defValue)) return null;
-		const nextDef = { ...defValue } as BuildingDefs[string];
-		if (isRecord(nextDef.constraints)) {
-			const constraints = { ...nextDef.constraints };
-			delete constraints.buildable_in;
-			nextDef.constraints = constraints;
-		}
-		sanitized[key] = nextDef;
+function parseBuildingDraft(value: string): BuildingDef {
+	const parsed: unknown = JSON.parse(value);
+	const normalized = normalizeDefsInput({ draft: parsed });
+	if (!normalized) {
+		throw new Error("Building JSON must be an object.");
 	}
-	return sanitized;
+	return normalized.draft;
 }
+
+function formatBuildingDraft(def: BuildingDef) {
+	return JSON.stringify(def, null, 2);
+}
+
+const initialDefs = normalizeDefsInput(DEFAULT_DEFS) ?? {};
 
 export default function UrbekOptimizer() {
 	const [width, setWidth] = useState(15);
@@ -43,37 +51,53 @@ export default function UrbekOptimizer() {
 	const [running, setRunning] = useState(false);
 	const [logLines, setLogLines] = useState<string[]>([]);
 	const [hovered, setHovered] = useState<HoveredCell | null>(null);
-	const [defsText, setDefsText] = useState("");
-	const [showEditor, setShowEditor] = useState(false);
+	const [defs, setDefs] = useState<BuildingDefs>(initialDefs);
+	const [selectedType, setSelectedType] = useState<string | null>(
+		Object.keys(initialDefs)[0] ?? null,
+	);
 	const [disabledTypes, setDisabledTypes] = useState<string[]>([]);
 	const [error, setError] = useState<string | null>(null);
+	const [editorError, setEditorError] = useState<string | null>(null);
 	const [elapsed, setElapsed] = useState<number | null>(null);
 	const [runStartedAt, setRunStartedAt] = useState<number | null>(null);
+	const [editorTypeDraft, setEditorTypeDraft] = useState("");
+	const [editorJson, setEditorJson] = useState("");
 	const logRef = useRef<HTMLDivElement | null>(null);
+	const previousSelectedTypeRef = useRef<string | null>(null);
 
-	const defs = useMemo<BuildingDefs>(() => {
-		if (!defsText.trim()) return DEFAULT_DEFS;
-		try {
-			const parsed: unknown = JSON.parse(defsText);
-			const raw =
-				isRecord(parsed) && "buildings" in parsed ? parsed.buildings : parsed;
-			const sanitized = sanitizeDefsValue(raw);
-			if (!sanitized) {
-				throw new Error("JSON must be an object of building definitions.");
-			}
-			setError(null);
-			return sanitized;
-		} catch (e) {
-			setError(e instanceof Error ? e.message : "Unknown parse error");
-			return DEFAULT_DEFS;
+	useEffect(() => {
+		const keys = Object.keys(defs);
+		if (keys.length === 0) {
+			setSelectedType(null);
+			return;
 		}
-	}, [defsText]);
+		if (!selectedType || !Object.hasOwn(defs, selectedType)) {
+			setSelectedType(keys[0]);
+		}
+	}, [defs, selectedType]);
 
 	useEffect(() => {
 		setDisabledTypes((current) =>
 			current.filter((type) => Object.hasOwn(defs, type)),
 		);
 	}, [defs]);
+
+	useEffect(() => {
+		if (!selectedType || !Object.hasOwn(defs, selectedType)) {
+			setEditorTypeDraft("");
+			setEditorJson("");
+			setEditorError(null);
+			previousSelectedTypeRef.current = selectedType;
+			return;
+		}
+		if (previousSelectedTypeRef.current === selectedType) {
+			return;
+		}
+		setEditorTypeDraft(selectedType);
+		setEditorJson(formatBuildingDraft(defs[selectedType]));
+		setEditorError(null);
+		previousSelectedTypeRef.current = selectedType;
+	}, [defs, selectedType]);
 
 	const enabledDefs = useMemo<BuildingDefs>(() => {
 		const disabled = new Set(disabledTypes);
@@ -83,6 +107,7 @@ export default function UrbekOptimizer() {
 	}, [defs, disabledTypes]);
 
 	const colorMap = useMemo(() => makeColorMap(defs), [defs]);
+	const markMap = useMemo(() => makeMarkMap(defs), [defs]);
 
 	useEffect(() => {
 		if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
@@ -135,6 +160,90 @@ export default function UrbekOptimizer() {
 		}
 	};
 
+	const handleClearResults = () => {
+		setGrid(null);
+		setStats(null);
+		setCounts([]);
+		setLogLines([]);
+		setElapsed(null);
+		setError(null);
+		setRunStartedAt(null);
+	};
+
+	const handleEditorJsonChange = (value: string) => {
+		setEditorJson(value);
+		if (!selectedType) return;
+		try {
+			const nextDef = parseBuildingDraft(value);
+			setDefs((current) => ({ ...current, [selectedType]: nextDef }));
+			setEditorError(null);
+		} catch (e) {
+			setEditorError(e instanceof Error ? e.message : "Invalid JSON");
+		}
+	};
+
+	const applyAppearanceField = (field: "color" | "mark", value: string) => {
+		if (!selectedType) return;
+		const currentDef = defs[selectedType];
+		if (!currentDef) return;
+		const nextDef = cloneBuildingDef(currentDef);
+		const nextAppearance = { ...(nextDef.appearance ?? {}) };
+		if (value.trim()) {
+			nextAppearance[field] = value;
+		} else {
+			delete nextAppearance[field];
+		}
+		nextDef.appearance =
+			Object.keys(nextAppearance).length > 0 ? nextAppearance : undefined;
+		setDefs((current) => ({ ...current, [selectedType]: nextDef }));
+		setEditorJson(formatBuildingDraft(nextDef));
+		setEditorError(null);
+	};
+
+	const handleRenameCommit = () => {
+		if (!selectedType) return;
+		const trimmed = editorTypeDraft.trim().replace(/\s+/g, "_");
+		if (!trimmed) {
+			setEditorError("Building key cannot be empty.");
+			return;
+		}
+		if (trimmed === selectedType) {
+			setEditorTypeDraft(selectedType);
+			return;
+		}
+		if (Object.hasOwn(defs, trimmed)) {
+			setEditorError(`A building named "${trimmed}" already exists.`);
+			return;
+		}
+		setDefs((current) => {
+			const nextEntries = Object.entries(current).map(([key, value]) =>
+				key === selectedType ? [trimmed, value] : [key, value],
+			);
+			return Object.fromEntries(nextEntries);
+		});
+		setDisabledTypes((current) =>
+			current.map((type) => (type === selectedType ? trimmed : type)).sort(),
+		);
+		setSelectedType(trimmed);
+		setEditorError(null);
+	};
+
+	const handleResetDraft = () => {
+		if (!selectedType || !Object.hasOwn(defs, selectedType)) return;
+		setEditorTypeDraft(selectedType);
+		setEditorJson(formatBuildingDraft(defs[selectedType]));
+		setEditorError(null);
+	};
+
+	const handleAddBuilding = () => {
+		const nextType = createUniqueBuildingKey(defs);
+		const nextDef = createEmptyBuildingDef();
+		setDefs((current) => ({ ...current, [nextType]: nextDef }));
+		setDisabledTypes((current) => current.filter((type) => type !== nextType));
+		setSelectedType(nextType);
+		setError(null);
+	};
+
 	const cellSize = grid
 		? Math.max(
 				6,
@@ -146,6 +255,10 @@ export default function UrbekOptimizer() {
 		: 20;
 
 	const usableTiles = stats?.tiles ?? 0;
+	const selectedDef = selectedType ? defs[selectedType] : null;
+	const selectedAppearance = selectedType
+		? resolveBuildingAppearance(defs, selectedType)
+		: null;
 
 	const toggleDisabledType = (type: string) => {
 		setDisabledTypes((current) =>
@@ -167,7 +280,7 @@ export default function UrbekOptimizer() {
 			<div className={styles.header}>
 				<h1 className={styles.title}>URBEK LAYOUT OPTIMIZER</h1>
 				<div className={styles.subtitle}>
-					Go-backed optimization · Backend-derived activity and stats
+					Go-backed optimization · Config-driven building editor
 				</div>
 			</div>
 
@@ -181,22 +294,8 @@ export default function UrbekOptimizer() {
 				<Btn onClick={() => void handleRun()} disabled={running} bg="#2563eb">
 					{running ? "⏳ …" : "▶ Optimize"}
 				</Btn>
-				<Btn
-					onClick={() => {
-						setGrid(null);
-						setStats(null);
-						setCounts([]);
-						setLogLines([]);
-						setElapsed(null);
-						setError(null);
-						setRunStartedAt(null);
-					}}
-					bg="#374151"
-				>
+				<Btn onClick={handleClearResults} bg="#374151">
 					Clear
-				</Btn>
-				<Btn onClick={() => setShowEditor(!showEditor)} bg="#4b5563">
-					{showEditor ? "Hide" : "Edit"} JSON
 				</Btn>
 				{elapsed != null && (
 					<span className={styles.elapsed}>
@@ -207,15 +306,7 @@ export default function UrbekOptimizer() {
 				)}
 			</div>
 
-			{showEditor && (
-				<textarea
-					value={defsText}
-					onChange={(e) => setDefsText(e.target.value)}
-					placeholder="Paste JSON (buildable_in auto-stripped). Leave empty for defaults."
-					className={styles.textarea}
-				/>
-			)}
-			{error && <div className={styles.errorText}>Parse error: {error}</div>}
+			{error && <div className={styles.errorText}>Error: {error}</div>}
 
 			<div className={styles.content}>
 				<div className={styles.gridColumn}>
@@ -223,6 +314,10 @@ export default function UrbekOptimizer() {
 						<div className={styles.gridBoard} style={gridVars}>
 							{grid.flatMap((row, r) =>
 								row.map((cell, c) => {
+									const isAnchor =
+										cell != null &&
+										cell.anchor[0] === r &&
+										cell.anchor[1] === c;
 									const cellVars = assignInlineVars({
 										[styles.cellLeftVar]: `${c * cellSize}px`,
 										[styles.cellTopVar]: `${r * cellSize}px`,
@@ -247,7 +342,18 @@ export default function UrbekOptimizer() {
 											onMouseLeave={() => setHovered(null)}
 											className={styles.gridCell}
 											style={cellVars}
-										/>
+										>
+											{cell && isAnchor && (
+												<span
+													className={styles.gridCellMark}
+													style={{
+														fontSize: `${Math.max(8, cellSize * 0.5)}px`,
+													}}
+												>
+													{markMap[cell.type].slice(0, 2)}
+												</span>
+											)}
+										</div>
 									);
 								}),
 							)}
@@ -265,7 +371,7 @@ export default function UrbekOptimizer() {
 										[styles.dynamicColorVar]: colorMap[hovered.type],
 									})}
 								>
-									{hovered.type.replace(/_/g, " ")}
+									{hovered.type.replace(/_/g, " ")} [{markMap[hovered.type]}]
 								</span>
 							) : (
 								"empty"
@@ -275,8 +381,11 @@ export default function UrbekOptimizer() {
 				</div>
 
 				<div className={styles.sidebar}>
-					<Panel title="Legend">
+					<Panel title="Buildings">
 						<div className={styles.actionsRow}>
+							<Btn onClick={handleAddBuilding} bg="#1f6f4a">
+								+ Add
+							</Btn>
 							<Btn
 								onClick={() => setDisabledTypes([])}
 								bg="#1f6f4a"
@@ -292,51 +401,62 @@ export default function UrbekOptimizer() {
 								Disable all
 							</Btn>
 						</div>
-						{Object.keys(defs).map((type) => {
-							const def = defs[type];
-							const disabled = disabledTypes.includes(type);
-							const { w, h } = getFootprint(defs, type);
-							const prod = def.production
-								? Object.entries(def.production)
-										.map(([k, v]) => `+${v} ${k}`)
-										.join(", ")
-								: "—";
-							const nReqs = (def.requirements || []).filter(
-								(req) => req.type === "count",
-							).length;
-							return (
-								<div
-									key={type}
-									className={`${styles.legendRow} ${disabled ? styles.legendRowDisabled : ""}`}
-								>
-									<input
-										type="checkbox"
-										checked={!disabled}
-										onChange={() => toggleDisabledType(type)}
-										className={styles.checkbox}
-									/>
-									<div
-										className={styles.colorSwatch}
-										style={assignInlineVars({
-											[styles.dynamicColorVar]: colorMap[type],
-										})}
-									/>
-									<span className={styles.legendName}>
-										{type.replace(/_/g, " ")}
-									</span>
-									{disabled && <span className={styles.legendOff}>off</span>}
-									{w > 1 && (
-										<span className={styles.legendSize}>
-											{w}×{h}
+						<div className={styles.buildingList}>
+							{Object.keys(defs).map((type) => {
+								const def = defs[type];
+								const disabled = disabledTypes.includes(type);
+								const { w, h } = getFootprint(defs, type);
+								const prod = def.production
+									? Object.entries(def.production)
+											.map(([k, v]) => `+${v} ${k}`)
+											.join(", ")
+									: "—";
+								const nReqs = (def.requirements || []).filter(
+									(req) => req.type === "count",
+								).length;
+								const appearance = resolveBuildingAppearance(defs, type);
+								return (
+									<button
+										key={type}
+										type="button"
+										className={`${styles.legendRow} ${styles.legendButton} ${disabled ? styles.legendRowDisabled : ""} ${selectedType === type ? styles.legendRowSelected : ""}`}
+										onClick={() => setSelectedType(type)}
+									>
+										<input
+											type="checkbox"
+											checked={!disabled}
+											onChange={() => toggleDisabledType(type)}
+											onClick={(event) => event.stopPropagation()}
+											className={styles.checkbox}
+										/>
+										<div
+											className={styles.colorSwatch}
+											style={assignInlineVars({
+												[styles.dynamicColorVar]: appearance.color,
+											})}
+										/>
+										<span className={styles.markBadge}>
+											{appearance.mark.slice(0, 2)}
 										</span>
-									)}
-									<span className={styles.legendProduction}>{prod}</span>
-									{nReqs > 0 && (
-										<span className={styles.legendRequirements}>{nReqs}r</span>
-									)}
-								</div>
-							);
-						})}
+										<span className={styles.legendName}>
+											{type.replace(/_/g, " ")}
+										</span>
+										{disabled && <span className={styles.legendOff}>off</span>}
+										{w > 1 && (
+											<span className={styles.legendSize}>
+												{w}×{h}
+											</span>
+										)}
+										<span className={styles.legendProduction}>{prod}</span>
+										{nReqs > 0 && (
+											<span className={styles.legendRequirements}>
+												{nReqs}r
+											</span>
+										)}
+									</button>
+								);
+							})}
+						</div>
 						<div className={styles.legendRow}>
 							<div
 								className={styles.colorSwatch}
@@ -344,6 +464,7 @@ export default function UrbekOptimizer() {
 									[styles.dynamicColorVar]: colorMap.road,
 								})}
 							/>
+							<span className={styles.markBadge}>{markMap.road}</span>
 							<span className={styles.roadLabel}>road</span>
 						</div>
 					</Panel>
@@ -395,7 +516,7 @@ export default function UrbekOptimizer() {
 											[styles.dynamicColorVar]: colorMap[type],
 										})}
 									>
-										{type.replace(/_/g, " ")}
+										{type.replace(/_/g, " ")} [{markMap[type]}]
 									</span>
 									<span>
 										<span className={styles.countsActive}>{active}</span>
@@ -427,6 +548,101 @@ export default function UrbekOptimizer() {
 							</div>
 						</Panel>
 					)}
+				</div>
+
+				<div className={styles.editorColumn}>
+					<Panel title="Selected Building">
+						{selectedType && selectedDef && selectedAppearance ? (
+							<>
+								<div className={styles.editorHeader}>
+									<div
+										className={styles.editorPreview}
+										style={assignInlineVars({
+											[styles.dynamicColorVar]: selectedAppearance.color,
+										})}
+									>
+										<span className={styles.editorPreviewMark}>
+											{selectedAppearance.mark.slice(0, 2)}
+										</span>
+									</div>
+									<div className={styles.editorHeaderText}>
+										<div className={styles.editorTitle}>
+											{selectedType.replace(/_/g, " ")}
+										</div>
+										<div className={styles.editorHint}>
+											Blank style fields use deterministic fallbacks.
+										</div>
+									</div>
+								</div>
+
+								<label className={styles.fieldLabel}>
+									Key
+									<input
+										value={editorTypeDraft}
+										onChange={(e) => setEditorTypeDraft(e.target.value)}
+										onBlur={handleRenameCommit}
+										onKeyDown={(event) => {
+											if (event.key === "Enter") {
+												event.preventDefault();
+												handleRenameCommit();
+											}
+										}}
+										className={styles.textInput}
+									/>
+								</label>
+
+								<div className={styles.editorFieldGrid}>
+									<label className={styles.fieldLabel}>
+										Color
+										<input
+											value={selectedDef.appearance?.color ?? ""}
+											onChange={(e) =>
+												applyAppearanceField("color", e.target.value)
+											}
+											placeholder="#27ae60 or hsl(...)"
+											className={styles.textInput}
+										/>
+									</label>
+									<label className={styles.fieldLabel}>
+										Mark
+										<input
+											value={selectedDef.appearance?.mark ?? ""}
+											onChange={(e) =>
+												applyAppearanceField("mark", e.target.value)
+											}
+											placeholder="emoji or short label"
+											className={styles.textInput}
+											maxLength={8}
+										/>
+									</label>
+								</div>
+
+								<div className={styles.editorActions}>
+									<Btn onClick={handleResetDraft} bg="#4b5563">
+										Reset draft
+									</Btn>
+								</div>
+
+								<label className={styles.fieldLabel}>
+									JSON
+									<textarea
+										value={editorJson}
+										onChange={(e) => handleEditorJsonChange(e.target.value)}
+										className={styles.textarea}
+										placeholder="Edit the selected building JSON"
+									/>
+								</label>
+
+								{editorError && (
+									<div className={styles.errorText}>Editor: {editorError}</div>
+								)}
+							</>
+						) : (
+							<div className={styles.emptyEditor}>
+								Select or add a building to edit its configuration.
+							</div>
+						)}
+					</Panel>
 				</div>
 			</div>
 		</div>

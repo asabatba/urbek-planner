@@ -28,6 +28,11 @@ export type BuildingConstraints = {
 	buildable_in?: unknown;
 };
 
+export type BuildingAppearance = {
+	color?: string;
+	mark?: string;
+};
+
 export type BuildingDef = {
 	footprint?: Footprint;
 	production?: ResourceMap;
@@ -37,6 +42,7 @@ export type BuildingDef = {
 	requirements?: BuildingRequirement[];
 	residents?: number;
 	happiness?: number;
+	appearance?: BuildingAppearance;
 };
 
 export type BuildingDefs = Record<string, BuildingDef>;

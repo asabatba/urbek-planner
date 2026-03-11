@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 
 const api = await import("../src/optimizer/api.ts");
+const config = await import("../src/optimizer/config.ts");
 
 async function testCreateOptimizationJob() {
 	const calls = [];
@@ -84,7 +85,58 @@ async function testWaitForOptimizationResult() {
 	assert.equal(result.result?.buildingStates[0]?.footprint.w, 1);
 }
 
+function testNormalizeDefsInput() {
+	const result = config.normalizeDefsInput({
+		buildings: {
+			farm: {
+				production: { food: 12 },
+				constraints: {
+					road_distance_max: 4,
+					buildable_in: ["grass"],
+				},
+			},
+		},
+	});
+
+	assert.deepEqual(result, {
+		farm: {
+			production: { food: 12 },
+			constraints: { road_distance_max: 4 },
+		},
+	});
+}
+
+function testResolveBuildingAppearance() {
+	const defs = {
+		farm: {
+			appearance: { color: "#123456", mark: "🌾" },
+		},
+		barn: {},
+	};
+
+	const explicit = config.resolveBuildingAppearance(defs, "farm");
+	const fallbackA = config.resolveBuildingAppearance(defs, "barn");
+	const fallbackB = config.resolveBuildingAppearance(defs, "barn");
+
+	assert.deepEqual(explicit, { color: "#123456", mark: "🌾" });
+	assert.equal(fallbackA.color, fallbackB.color);
+	assert.equal(fallbackA.mark, fallbackB.mark);
+	assert.ok(fallbackA.color.startsWith("hsl("));
+	assert.ok(fallbackA.mark.length >= 1);
+}
+
+function testCreateUniqueBuildingKey() {
+	const key = config.createUniqueBuildingKey({
+		new_building: {},
+		new_building_2: {},
+	});
+	assert.equal(key, "new_building_3");
+}
+
 await testCreateOptimizationJob();
 await testGetOptimizationJob();
 await testWaitForOptimizationResult();
+testNormalizeDefsInput();
+testResolveBuildingAppearance();
+testCreateUniqueBuildingKey();
 console.log("frontend tests passed");

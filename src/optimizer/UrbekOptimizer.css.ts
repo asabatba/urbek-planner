@@ -56,17 +56,38 @@ export const elapsed = style({
 
 export const textarea = style({
 	width: "100%",
-	height: "140px",
+	minHeight: "260px",
 	fontFamily: vars.fonts.mono,
 	fontSize: vars.fontSizes.sm,
-	background: vars.colors.surface,
+	background: vars.colors.surfaceAlt,
 	color: vars.colors.text,
 	border: `1px solid ${vars.colors.border}`,
 	borderRadius: vars.radii.lg,
 	padding: vars.space.lg,
 	resize: "vertical",
 	boxSizing: "border-box",
-	marginBottom: vars.space.xxl,
+});
+
+export const textInput = style({
+	width: "100%",
+	boxSizing: "border-box",
+	fontFamily: vars.fonts.mono,
+	fontSize: vars.fontSizes.md,
+	padding: "8px 10px",
+	background: vars.colors.surfaceAlt,
+	color: vars.colors.text,
+	border: `1px solid ${vars.colors.border}`,
+	borderRadius: vars.radii.md,
+	outline: "none",
+});
+
+export const fieldLabel = style({
+	display: "flex",
+	flexDirection: "column",
+	gap: vars.space.xs,
+	fontSize: vars.fontSizes.xs,
+	color: vars.colors.textMuted,
+	marginBottom: vars.space.lg,
 });
 
 export const errorText = style({
@@ -76,13 +97,23 @@ export const errorText = style({
 });
 
 export const content = style({
-	display: "flex",
+	display: "grid",
 	gap: vars.space.xxxl,
-	flexWrap: "wrap",
+	gridTemplateColumns:
+		"minmax(360px, auto) minmax(280px, 360px) minmax(320px, 1fr)",
+	alignItems: "start",
+	"@media": {
+		"screen and (max-width: 1180px)": {
+			gridTemplateColumns: "minmax(360px, auto) minmax(320px, 1fr)",
+		},
+		"screen and (max-width: 860px)": {
+			gridTemplateColumns: "1fr",
+		},
+	},
 });
 
 export const gridColumn = style({
-	flexShrink: 0,
+	minWidth: 0,
 });
 
 export const gridBoard = style({
@@ -93,6 +124,7 @@ export const gridBoard = style({
 	borderRadius: vars.radii.lg,
 	overflow: "hidden",
 	border: `1px solid ${vars.colors.border}`,
+	boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.02)",
 });
 
 export const gridCell = style({
@@ -103,6 +135,19 @@ export const gridCell = style({
 	height: cellHeightVar,
 	background: cellColorVar,
 	borderRadius: cellRadiusVar,
+	display: "flex",
+	alignItems: "center",
+	justifyContent: "center",
+	color: "#ffffff",
+	textShadow: "0 1px 1px rgba(0, 0, 0, 0.45)",
+	overflow: "hidden",
+});
+
+export const gridCellMark = style({
+	fontWeight: 700,
+	lineHeight: 1,
+	pointerEvents: "none",
+	userSelect: "none",
 });
 
 export const emptyState = style({
@@ -121,10 +166,11 @@ export const emptyState = style({
 export const hoveredInfo = style({
 	marginTop: vars.space.xs,
 	fontSize: vars.fontSizes.sm,
-	color: "#555b68",
+	color: vars.colors.textFaint,
 	padding: "2px 6px",
 	background: vars.colors.surface,
 	borderRadius: vars.radii.sm,
+	display: "inline-block",
 });
 
 export const hoveredType = style({
@@ -133,15 +179,24 @@ export const hoveredType = style({
 });
 
 export const sidebar = style({
-	flex: 1,
-	minWidth: "200px",
-	maxWidth: "320px",
+	minWidth: 0,
+});
+
+export const editorColumn = style({
+	minWidth: 0,
 });
 
 export const actionsRow = style({
 	display: "flex",
 	gap: vars.space.md,
 	marginBottom: vars.space.md,
+	flexWrap: "wrap",
+});
+
+export const buildingList = style({
+	display: "flex",
+	flexDirection: "column",
+	gap: vars.space.xxs,
 });
 
 export const legendRow = style({
@@ -150,6 +205,23 @@ export const legendRow = style({
 	gap: vars.space.sm,
 	marginBottom: vars.space.xxs,
 	fontSize: vars.fontSizes.sm,
+	minWidth: 0,
+});
+
+export const legendButton = style({
+	width: "100%",
+	padding: "6px 8px",
+	border: `1px solid transparent`,
+	borderRadius: vars.radii.md,
+	background: "transparent",
+	cursor: "pointer",
+	textAlign: "left",
+	color: "inherit",
+});
+
+export const legendRowSelected = style({
+	background: "rgba(96, 165, 250, 0.08)",
+	borderColor: vars.colors.info,
 });
 
 export const legendRowDisabled = style({
@@ -158,6 +230,7 @@ export const legendRowDisabled = style({
 
 export const checkbox = style({
 	margin: 0,
+	flexShrink: 0,
 });
 
 export const colorSwatch = style({
@@ -168,29 +241,49 @@ export const colorSwatch = style({
 	flexShrink: 0,
 });
 
+export const markBadge = style({
+	minWidth: "24px",
+	height: "18px",
+	display: "inline-flex",
+	alignItems: "center",
+	justifyContent: "center",
+	borderRadius: vars.radii.sm,
+	background: vars.colors.surfaceAlt,
+	color: vars.colors.textStrong,
+	fontSize: vars.fontSizes.xs,
+	border: `1px solid ${vars.colors.border}`,
+	flexShrink: 0,
+});
+
 export const legendName = style({
 	color: vars.colors.textStrong,
 	fontWeight: 600,
+	whiteSpace: "nowrap",
 });
 
 export const legendOff = style({
 	color: vars.colors.error,
 	fontSize: vars.fontSizes.xs,
+	flexShrink: 0,
 });
 
 export const legendSize = style({
 	color: vars.colors.textMuted,
+	flexShrink: 0,
 });
 
 export const legendProduction = style({
 	color: vars.colors.textMuted,
 	marginLeft: "auto",
 	whiteSpace: "nowrap",
+	overflow: "hidden",
+	textOverflow: "ellipsis",
 });
 
 export const legendRequirements = style({
 	color: vars.colors.warn,
 	fontSize: vars.fontSizes.xs,
+	flexShrink: 0,
 });
 
 export const roadLabel = style({
@@ -216,6 +309,7 @@ export const statRow = style({
 	justifyContent: "space-between",
 	fontSize: vars.fontSizes.md,
 	marginBottom: vars.space.px,
+	gap: vars.space.md,
 });
 
 export const statKey = style({
@@ -260,4 +354,67 @@ export const log = style({
 
 export const logLine = style({
 	color: dynamicColorVar,
+});
+
+export const editorHeader = style({
+	display: "flex",
+	alignItems: "center",
+	gap: vars.space.lg,
+	marginBottom: vars.space.lg,
+});
+
+export const editorPreview = style({
+	width: "44px",
+	height: "44px",
+	borderRadius: vars.radii.md,
+	background: dynamicColorVar,
+	display: "flex",
+	alignItems: "center",
+	justifyContent: "center",
+	color: "#ffffff",
+	flexShrink: 0,
+});
+
+export const editorPreviewMark = style({
+	fontSize: vars.fontSizes.lg,
+	fontWeight: 700,
+});
+
+export const editorHeaderText = style({
+	minWidth: 0,
+});
+
+export const editorTitle = style({
+	fontSize: vars.fontSizes.md,
+	fontWeight: 700,
+	color: vars.colors.textStrong,
+	marginBottom: vars.space.xxs,
+});
+
+export const editorHint = style({
+	fontSize: vars.fontSizes.xs,
+	color: vars.colors.textMuted,
+});
+
+export const editorFieldGrid = style({
+	display: "grid",
+	gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
+	gap: vars.space.lg,
+	"@media": {
+		"screen and (max-width: 520px)": {
+			gridTemplateColumns: "1fr",
+		},
+	},
+});
+
+export const editorActions = style({
+	display: "flex",
+	justifyContent: "flex-end",
+	marginBottom: vars.space.lg,
+});
+
+export const emptyEditor = style({
+	color: vars.colors.textMuted,
+	fontSize: vars.fontSizes.sm,
+	padding: vars.space.xs,
 });

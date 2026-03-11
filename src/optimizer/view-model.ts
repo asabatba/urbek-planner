@@ -1,22 +1,5 @@
-import type { BuildingDefs, ResourceSummary } from "./types";
-
-const PALETTE = [
-	"#d4a017",
-	"#e07b30",
-	"#a0522d",
-	"#c0392b",
-	"#27ae60",
-	"#7f8c8d",
-	"#8e44ad",
-	"#2980b9",
-	"#16a085",
-	"#d35400",
-	"#f39c12",
-	"#1abc9c",
-	"#e74c3c",
-	"#9b59b6",
-	"#3498db",
-];
+import { resolveBuildingAppearance } from "./config";
+import type { BuildingDefs, ResourceSummary, Stats } from "./types";
 
 export function getFootprint(defs: BuildingDefs, type: string) {
 	const def = defs[type];
@@ -24,19 +7,21 @@ export function getFootprint(defs: BuildingDefs, type: string) {
 }
 
 export function makeColorMap(defs: BuildingDefs): Record<string, string> {
-	const map: Record<string, string> = { road: "#2d3340" };
-	const presets: Record<string, string> = {
-		farm: "#d4a017",
-		farm_house: "#e07b30",
-		tenant_farmer: "#a0522d",
-		landlord_house: "#c0392b",
-		orchard: "#27ae60",
-		grain_silo: "#7f8c8d",
-		fruit_processor: "#8e44ad",
+	const map: Record<string, string> = {
+		road: resolveBuildingAppearance(defs, "road").color,
 	};
-	let pi = 0;
 	for (const k of Object.keys(defs)) {
-		map[k] = presets[k] || PALETTE[pi++ % PALETTE.length];
+		map[k] = resolveBuildingAppearance(defs, k).color;
+	}
+	return map;
+}
+
+export function makeMarkMap(defs: BuildingDefs): Record<string, string> {
+	const map: Record<string, string> = {
+		road: resolveBuildingAppearance(defs, "road").mark,
+	};
+	for (const k of Object.keys(defs)) {
+		map[k] = resolveBuildingAppearance(defs, k).mark;
 	}
 	return map;
 }

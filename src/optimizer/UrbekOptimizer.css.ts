@@ -54,6 +54,47 @@ export const elapsed = style({
 	color: vars.colors.textMuted,
 });
 
+export const pendingBadge = style({
+	fontSize: vars.fontSizes.xs,
+	color: vars.colors.warn,
+	padding: "3px 6px",
+	borderRadius: vars.radii.sm,
+	border: `1px solid ${vars.colors.warn}`,
+	background: "rgba(245, 158, 11, 0.08)",
+});
+
+export const statusCard = style({
+	display: "grid",
+	gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
+	gap: vars.space.lg,
+	padding: "8px 12px",
+	marginBottom: vars.space.xxl,
+	borderRadius: vars.radii.lg,
+	background: vars.colors.surface,
+	border: `1px solid ${vars.colors.border}`,
+	"@media": {
+		"screen and (max-width: 760px)": {
+			gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
+		},
+	},
+});
+
+export const statusRow = style({
+	display: "flex",
+	justifyContent: "space-between",
+	gap: vars.space.md,
+	fontSize: vars.fontSizes.sm,
+});
+
+export const statusLabel = style({
+	color: vars.colors.textMuted,
+});
+
+export const statusValue = style({
+	color: vars.colors.textStrong,
+	fontWeight: 700,
+});
+
 export const textarea = style({
 	width: "100%",
 	minHeight: "260px",
@@ -92,6 +133,12 @@ export const fieldLabel = style({
 
 export const errorText = style({
 	color: vars.colors.error,
+	fontSize: vars.fontSizes.sm,
+	marginBottom: vars.space.lg,
+});
+
+export const infoText = style({
+	color: vars.colors.info,
 	fontSize: vars.fontSizes.sm,
 	marginBottom: vars.space.lg,
 });
@@ -141,6 +188,18 @@ export const gridCell = style({
 	color: "#ffffff",
 	textShadow: "0 1px 1px rgba(0, 0, 0, 0.45)",
 	overflow: "hidden",
+});
+
+export const gridCellButton = style({
+	position: "absolute",
+	left: cellLeftVar,
+	top: cellTopVar,
+	width: cellWidthVar,
+	height: cellHeightVar,
+	padding: 0,
+	border: 0,
+	background: "transparent",
+	cursor: "pointer",
 });
 
 export const gridCellMark = style({
@@ -407,9 +466,50 @@ export const editorFieldGrid = style({
 	},
 });
 
+export const resourceEditorGrid = style({
+	display: "grid",
+	gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
+	gap: vars.space.lg,
+	"@media": {
+		"screen and (max-width: 760px)": {
+			gridTemplateColumns: "1fr",
+		},
+	},
+});
+
+export const smallTextarea = style({
+	width: "100%",
+	minHeight: "96px",
+	fontFamily: vars.fonts.mono,
+	fontSize: vars.fontSizes.sm,
+	background: vars.colors.surfaceAlt,
+	color: vars.colors.text,
+	border: `1px solid ${vars.colors.border}`,
+	borderRadius: vars.radii.lg,
+	padding: vars.space.lg,
+	resize: "vertical",
+	boxSizing: "border-box",
+});
+
+export const requirementList = style({
+	display: "flex",
+	flexDirection: "column",
+	gap: vars.space.md,
+	marginBottom: vars.space.lg,
+});
+
+export const requirementCard = style({
+	border: `1px solid ${vars.colors.border}`,
+	borderRadius: vars.radii.lg,
+	padding: vars.space.lg,
+	background: vars.colors.surfaceAlt,
+});
+
 export const editorActions = style({
 	display: "flex",
 	justifyContent: "flex-end",
+	gap: vars.space.md,
+	flexWrap: "wrap",
 	marginBottom: vars.space.lg,
 });
 
@@ -417,4 +517,58 @@ export const emptyEditor = style({
 	color: vars.colors.textMuted,
 	fontSize: vars.fontSizes.sm,
 	padding: vars.space.xs,
+});
+
+export const selectInput = style({
+	width: "100%",
+	boxSizing: "border-box",
+	fontFamily: vars.fonts.mono,
+	fontSize: vars.fontSizes.md,
+	padding: "8px 10px",
+	background: vars.colors.surfaceAlt,
+	color: vars.colors.text,
+	border: `1px solid ${vars.colors.border}`,
+	borderRadius: vars.radii.md,
+	outline: "none",
+});
+
+export const inlineLabel = style({
+	display: "flex",
+	flexDirection: "column",
+	gap: vars.space.xs,
+	fontSize: vars.fontSizes.xs,
+	color: vars.colors.textMuted,
+	flex: 1,
+});
+
+export const filterRow = style({
+	display: "flex",
+	gap: vars.space.md,
+	marginBottom: vars.space.md,
+});
+
+export const countButton = style({
+	padding: 0,
+	border: 0,
+	background: "transparent",
+	cursor: "pointer",
+	textAlign: "left",
+	fontFamily: vars.fonts.mono,
+});
+
+export const resultInspector = style({
+	display: "flex",
+	flexDirection: "column",
+	gap: vars.space.sm,
+});
+
+export const mapPreview = style({
+	margin: 0,
+	padding: vars.space.lg,
+	borderRadius: vars.radii.md,
+	background: vars.colors.surfaceAlt,
+	border: `1px solid ${vars.colors.border}`,
+	fontSize: vars.fontSizes.sm,
+	color: vars.colors.text,
+	whiteSpace: "pre-wrap",
 });

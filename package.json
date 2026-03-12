@@ -4,16 +4,13 @@
 	"version": "0.0.0",
 	"type": "module",
 	"scripts": {
-		"dev": "node ./scripts/dev.mjs",
+		"dev": "vite",
 		"dev:client": "vite",
-		"dev:server": "go run ./cmd/server",
-		"build": "npm run build:client && npm run build:server",
+		"build": "vite build",
 		"build:client": "vite build",
-		"build:server": "go build ./cmd/server",
 		"preview": "vite preview",
-		"test": "npm run test:frontend && npm run test:backend",
-		"test:frontend": "node --experimental-strip-types ./scripts/run-frontend-tests.mjs",
-		"test:backend": "pwsh -NoProfile -File ./scripts/test-backend.ps1"
+		"test": "npm run test:frontend",
+		"test:frontend": "node --experimental-strip-types ./scripts/run-frontend-tests.mjs"
 	},
 	"dependencies": {
 		"@vanilla-extract/css": "^1.18.0",

@@ -1,4 +1,4 @@
-// TypeScript port of internal/optimizer/optimizer.go
+// Frontend optimizer implementation used by the web worker.
 
 export type ResourceMap = Record<string, number>;
 export type Footprint = { w: number; h: number };

@@ -1,10 +1,15 @@
 import { useEffect, useRef, useState } from "react";
-import type { OptimizeJobState } from "../api";
 import { serializeDefs } from "../config";
 import type { BuildingDefs, OptimizerResult } from "../types";
 import type { Result } from "../worker/optimizer";
 
 type ValidationIssue = { message: string };
+type LocalRunState = {
+	jobId: string;
+	status: "queued" | "running" | "completed" | "failed";
+	error?: string;
+	result?: OptimizerResult;
+};
 
 type UseOptimizationJobParams = {
 	width: number;
@@ -15,7 +20,7 @@ type UseOptimizationJobParams = {
 
 type UseOptimizationJobResult = {
 	running: boolean;
-	runState: OptimizeJobState | null;
+	runState: LocalRunState | null;
 	runError: string | null;
 	elapsed: number | null;
 	pendingChanges: boolean;
@@ -37,7 +42,7 @@ export function useOptimizationJob({
 	enabledDefs,
 	defsValidation,
 }: UseOptimizationJobParams): UseOptimizationJobResult {
-	const [runState, setRunState] = useState<OptimizeJobState | null>(null);
+	const [runState, setRunState] = useState<LocalRunState | null>(null);
 	const [runError, setRunError] = useState<string | null>(null);
 	const [elapsed, setElapsed] = useState<number | null>(null);
 	const [runStartedAt, setRunStartedAt] = useState<number | null>(null);

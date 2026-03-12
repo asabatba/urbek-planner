@@ -1,88 +1,17 @@
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 
-const api = await import("../src/optimizer/api.ts");
 const config = await import("../src/optimizer/config.ts");
+const optimizer = await import("../src/optimizer/worker/optimizer.ts");
+const defsModule = await import("../src/optimizer/defs.ts");
 
-async function testCreateOptimizationJob() {
-	const calls = [];
-	globalThis.fetch = async (url, init) => {
-		calls.push({ url: String(url), init });
-		return new Response(JSON.stringify({ jobId: "abc", status: "queued" }), {
-			status: 202,
-			headers: { "Content-Type": "application/json" },
-		});
-	};
-
-	const result = await api.createOptimizationJob({
-		width: 12,
-		height: 12,
-		defs: { farm: { production: { food: 22 } } },
+function resultHash(result) {
+	const payload = JSON.stringify({
+		score: result.score,
+		log: result.log,
+		grid: result.grid,
 	});
-
-	assert.deepEqual(result, { jobId: "abc", status: "queued" });
-	assert.equal(calls[0]?.url, "/api/optimize/jobs");
-	assert.equal(calls[0]?.init?.method, "POST");
-}
-
-async function testGetOptimizationJob() {
-	globalThis.fetch = async () =>
-		new Response(JSON.stringify({ jobId: "abc", status: "running" }), {
-			status: 200,
-			headers: { "Content-Type": "application/json" },
-		});
-
-	const result = await api.getOptimizationJob("abc");
-	assert.equal(result.status, "running");
-}
-
-async function testWaitForOptimizationResult() {
-	let count = 0;
-	globalThis.fetch = async () => {
-		count++;
-		const payload =
-			count < 2
-				? { jobId: "abc", status: "running" }
-				: {
-						jobId: "abc",
-						status: "completed",
-						result: {
-							grid: [],
-							log: [],
-							score: 1,
-							stats: {
-								production: { food: 10 },
-								consumption: {},
-								storage: {},
-								residents: 0,
-								happiness: 0,
-								active: 1,
-								inactive: 0,
-								tiles: 1,
-								roadTiles: 0,
-							},
-							counts: [{ type: "farm", count: 1, active: 1 }],
-							buildingStates: [
-								{
-									type: "farm",
-									anchor: [0, 0],
-									footprint: { w: 1, h: 1 },
-									active: true,
-								},
-							],
-						},
-					};
-		return new Response(JSON.stringify(payload), {
-			status: 200,
-			headers: { "Content-Type": "application/json" },
-		});
-	};
-
-	const result = await api.waitForOptimizationResult("abc", { intervalMs: 1 });
-	assert.equal(result.status, "completed");
-	assert.equal(result.result?.score, 1);
-	assert.equal(result.result?.stats.active, 1);
-	assert.equal(result.result?.counts[0]?.type, "farm");
-	assert.equal(result.result?.buildingStates[0]?.footprint.w, 1);
+	return crypto.createHash("sha256").update(payload).digest("hex");
 }
 
 function testNormalizeDefsInput() {
@@ -133,10 +62,76 @@ function testCreateUniqueBuildingKey() {
 	assert.equal(key, "new_building_3");
 }
 
-await testCreateOptimizationJob();
-await testGetOptimizationJob();
-await testWaitForOptimizationResult();
+function testFrontendOptimizerParityFixtures() {
+	const defs = defsModule.default;
+	const cases = [
+		{
+			name: "12x12",
+			w: 12,
+			h: 12,
+			score: 8708,
+			hash: "2523cd08085e80bc94ea7517dc6b30e00a5600075df7454c83568bcab3e8aeea",
+			log: [
+				"Strategy: exclude landlord_house, tenant_farmer",
+				"Phase 0: Roads",
+				"Phase 1: Fill base -> farm (14.00 net food)",
+				"  Base score: 1680.00",
+				"Phase 2: Marginal upgrades (1x1 swaps + 2x2 promotions)",
+				"  Pass 3: 8708.00",
+				"  Converged after 4 passes -> 8708.00",
+				"Phase 3: Pairwise swaps",
+				"  0 swaps -> 8708.00",
+				"Phase 4: Final cleanup",
+				"  0 final replacements, 0 refills, 0 saturations -> 8708.00",
+				"Done",
+			],
+		},
+		{
+			name: "16x16",
+			w: 16,
+			h: 16,
+			score: 13786,
+			hash: "1699a4c8a14178d6912d1261e2ffd60cfd9bc34ddbb48f220e11b1e5940db568",
+			log: [
+				"Strategy: exclude landlord_house, tenant_farmer",
+				"Phase 0: Roads",
+				"Phase 1: Fill base -> farm (14.00 net food)",
+				"  Base score: 3136.00",
+				"Phase 2: Marginal upgrades (1x1 swaps + 2x2 promotions)",
+				"  Pass 3: 13786.00",
+				"  Converged after 3 passes -> 13786.00",
+				"Phase 3: Pairwise swaps",
+				"  0 swaps -> 13786.00",
+				"Phase 4: Final cleanup",
+				"  0 final replacements, 0 refills, 0 saturations -> 13786.00",
+				"Done",
+			],
+		},
+	];
+
+	for (const testCase of cases) {
+		const result = optimizer.run(testCase.w, testCase.h, defs);
+		assert.equal(result.score, testCase.score, `${testCase.name} score`);
+		assert.deepEqual(result.log, testCase.log, `${testCase.name} log`);
+		assert.equal(resultHash(result), testCase.hash, `${testCase.name} hash`);
+		assert.equal(result.stats.inactive, 0, `${testCase.name} inactive buildings`);
+	}
+}
+
+function testFrontendOptimizerBaseline() {
+	const defs = defsModule.default;
+	const result = optimizer.run(15, 15, defs);
+	assert.equal(result.score, 12736);
+	assert.equal(
+		result.log[0],
+		"Strategy: exclude landlord_house, tenant_farmer",
+	);
+	assert.ok(result.stats.active > 30);
+}
+
 testNormalizeDefsInput();
 testResolveBuildingAppearance();
 testCreateUniqueBuildingKey();
+testFrontendOptimizerParityFixtures();
+testFrontendOptimizerBaseline();
 console.log("frontend tests passed");

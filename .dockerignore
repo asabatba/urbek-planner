@@ -1,0 +1,12 @@
+node_modules
+dist
+.git
+.vite
+.codex-tmp
+.jj
+.pnpm-store
+server.exe
+cmd
+internal
+go.mod
+go.sum

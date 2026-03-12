@@ -14,9 +14,7 @@ type ResultsPanelProps = {
 	colorMap: Record<string, string>;
 	markMap: Record<string, string>;
 	selectedAnchor: [number, number] | null;
-	onSelectAnchor: React.Dispatch<
-		React.SetStateAction<[number, number] | null>
-	>;
+	onSelectAnchor: React.Dispatch<React.SetStateAction<[number, number] | null>>;
 	countSort: "count" | "type";
 	countScope: "placed" | "enabled";
 	onCountSortChange: (v: "count" | "type") => void;
@@ -65,7 +63,8 @@ export function ResultsPanel({
 			: null;
 
 	const displayedCounts = useMemo(
-		() => buildCountsView(displayedResult, displayedDefs, countScope, countSort),
+		() =>
+			buildCountsView(displayedResult, displayedDefs, countScope, countSort),
 		[countScope, countSort, displayedDefs, displayedResult],
 	);
 
@@ -179,9 +178,7 @@ export function ResultsPanel({
 							<select
 								value={countScope}
 								onChange={(event) =>
-									onCountScopeChange(
-										event.target.value as "placed" | "enabled",
-									)
+									onCountScopeChange(event.target.value as "placed" | "enabled")
 								}
 								className={styles.selectInput}
 							>

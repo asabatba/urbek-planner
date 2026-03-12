@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
+import { Btn, Lab, NI } from "./components";
 import { BuildingEditor } from "./components/BuildingEditor";
 import { BuildingList } from "./components/BuildingList";
 import { GridView } from "./components/GridView";
 import { ImportExport } from "./components/ImportExport";
 import { ResultsPanel } from "./components/ResultsPanel";
-import { Btn, Lab, NI } from "./components";
 import {
 	cloneBuildingDef,
 	createEmptyBuildingDef,
@@ -91,9 +91,7 @@ export default function UrbekOptimizer() {
 	function handleDelete(key: string) {
 		const remainingKeys = Object.keys(defs).filter((k) => k !== key);
 		setDefs((current) =>
-			Object.fromEntries(
-				Object.entries(current).filter(([k]) => k !== key),
-			),
+			Object.fromEntries(Object.entries(current).filter(([k]) => k !== key)),
 		);
 		setDisabledTypes((current) => current.filter((type) => type !== key));
 		setSelectedType(remainingKeys[0] ?? null);

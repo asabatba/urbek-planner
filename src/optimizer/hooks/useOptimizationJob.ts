@@ -1,11 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import {
-	createOptimizationJob,
-	getOptimizationJob,
-	type OptimizeJobState,
-} from "../api";
+import type { OptimizeJobState } from "../api";
 import { serializeDefs } from "../config";
 import type { BuildingDefs, OptimizerResult } from "../types";
+import type { Result } from "../worker/optimizer";
 
 type ValidationIssue = { message: string };
 
@@ -28,9 +25,11 @@ type UseOptimizationJobResult = {
 	setSelectedResultAnchor: React.Dispatch<
 		React.SetStateAction<[number, number] | null>
 	>;
-	handleRun: () => Promise<void>;
+	handleRun: () => void;
 	handleClear: () => void;
 };
+
+let jobCounter = 0;
 
 export function useOptimizationJob({
 	width,
@@ -51,6 +50,7 @@ export function useOptimizationJob({
 	const [selectedResultAnchor, setSelectedResultAnchor] = useState<
 		[number, number] | null
 	>(null);
+	const workerRef = useRef<Worker | null>(null);
 	const runTokenRef = useRef(0);
 
 	useEffect(() => {
@@ -84,13 +84,19 @@ export function useOptimizationJob({
 		setSelectedResultAnchor(displayedResult.buildingStates[0]?.anchor ?? null);
 	}, [displayedResult, selectedResultAnchor]);
 
+	useEffect(() => {
+		return () => {
+			workerRef.current?.terminate();
+		};
+	}, []);
+
 	const running =
 		runState?.status === "queued" || runState?.status === "running";
 	const pendingChanges =
 		lastSuccessfulDefsSig != null &&
 		serializeDefs(enabledDefs) !== lastSuccessfulDefsSig;
 
-	async function handleRun() {
+	function handleRun() {
 		if (defsValidation.length > 0) {
 			setRunError(defsValidation[0]?.message ?? "Definitions are invalid.");
 			return;
@@ -100,59 +106,68 @@ export function useOptimizationJob({
 			return;
 		}
 
+		workerRef.current?.terminate();
+		workerRef.current = null;
+
 		const token = ++runTokenRef.current;
+		const jobId = `local-${++jobCounter}`;
 		const startedAt = performance.now();
 		const runDefsSnapshot = structuredClone(enabledDefs) as BuildingDefs;
+
 		setRunError(null);
 		setRunStartedAt(startedAt);
 		setElapsed(0);
+		setRunState({ jobId, status: "queued" });
 
-		try {
-			const created = await createOptimizationJob({
-				width,
-				height,
-				defs: runDefsSnapshot,
-			});
-			if (runTokenRef.current !== token) {
-				return;
-			}
-			setRunState({ jobId: created.jobId, status: created.status });
+		const worker = new Worker(
+			new URL("../worker/optimizer.worker.ts", import.meta.url),
+			{ type: "module" },
+		);
+		workerRef.current = worker;
 
-			for (;;) {
-				const state = await getOptimizationJob(created.jobId);
-				if (runTokenRef.current !== token) {
-					return;
-				}
-				setRunState(state);
-				if (state.status === "completed" || state.status === "failed") {
-					if (state.status === "completed" && state.result) {
-						setDisplayedResult(state.result);
-						setDisplayedDefs(runDefsSnapshot);
-						setLastSuccessfulDefsSig(serializeDefs(runDefsSnapshot));
-						setSelectedResultAnchor(
-							state.result.buildingStates[0]?.anchor ?? null,
-						);
-						setElapsed(performance.now() - startedAt);
-						setRunError(null);
-					} else {
-						setRunError(state.error || "Optimization failed.");
-					}
-					break;
-				}
-				await new Promise((resolve) => setTimeout(resolve, 500));
-			}
-		} catch (error) {
-			if (runTokenRef.current !== token) {
-				return;
-			}
-			setRunError(
-				error instanceof Error ? error.message : "Unknown optimization error.",
-			);
-		} finally {
+		// Transition to "running" on next tick so the UI can reflect queued first
+		setTimeout(() => {
 			if (runTokenRef.current === token) {
-				setRunStartedAt(null);
+				setRunState({ jobId, status: "running" });
 			}
-		}
+		}, 0);
+
+		worker.onmessage = (
+			event: MessageEvent<
+				{ type: "result"; result: Result } | { type: "error"; error: string }
+			>,
+		) => {
+			if (runTokenRef.current !== token) return;
+			const data = event.data;
+			if (data.type === "result") {
+				const result = data.result as OptimizerResult;
+				setRunState({ jobId, status: "completed", result });
+				setDisplayedResult(result);
+				setDisplayedDefs(runDefsSnapshot);
+				setLastSuccessfulDefsSig(serializeDefs(runDefsSnapshot));
+				setSelectedResultAnchor(result.buildingStates[0]?.anchor ?? null);
+				setElapsed(performance.now() - startedAt);
+				setRunError(null);
+			} else {
+				setRunState({ jobId, status: "failed", error: data.error });
+				setRunError(data.error || "Optimization failed.");
+			}
+			setRunStartedAt(null);
+			worker.terminate();
+			workerRef.current = null;
+		};
+
+		worker.onerror = (event) => {
+			if (runTokenRef.current !== token) return;
+			const message = event.message || "Worker error";
+			setRunState({ jobId, status: "failed", error: message });
+			setRunError(message);
+			setRunStartedAt(null);
+			worker.terminate();
+			workerRef.current = null;
+		};
+
+		worker.postMessage({ width, height, defs: runDefsSnapshot });
 	}
 
 	function handleClear() {

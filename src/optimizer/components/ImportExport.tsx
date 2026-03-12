@@ -1,10 +1,6 @@
 import { useState } from "react";
 import { Btn, Panel } from "../components";
-import {
-	formatDefsExport,
-	normalizeDefsInput,
-	validateDefs,
-} from "../config";
+import { formatDefsExport, normalizeDefsInput, validateDefs } from "../config";
 import type { BuildingDefs } from "../types";
 import * as styles from "./ImportExport.css";
 
@@ -70,15 +66,9 @@ export function ImportExport({ defs, onImport }: ImportExportProps) {
 					Import defs
 				</Btn>
 			</div>
-			{exportMessage && (
-				<div className={styles.infoText}>{exportMessage}</div>
-			)}
-			{importMessage && (
-				<div className={styles.infoText}>{importMessage}</div>
-			)}
-			{importError && (
-				<div className={styles.errorText}>{importError}</div>
-			)}
+			{exportMessage && <div className={styles.infoText}>{exportMessage}</div>}
+			{importMessage && <div className={styles.infoText}>{importMessage}</div>}
+			{importError && <div className={styles.errorText}>{importError}</div>}
 			<label className={styles.fieldLabel}>
 				Definitions JSON
 				<textarea

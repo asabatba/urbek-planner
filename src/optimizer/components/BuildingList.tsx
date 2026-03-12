@@ -1,7 +1,7 @@
 import { Btn, Panel } from "../components";
+import { resolveBuildingAppearance } from "../config";
 import { assignInlineVars } from "../inline-vars";
 import type { BuildingDefs } from "../types";
-import { resolveBuildingAppearance } from "../config";
 import { getFootprint } from "../view-model";
 import * as styles from "./BuildingList.css";
 

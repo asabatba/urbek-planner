@@ -7,13 +7,13 @@ import {
 } from "../config";
 import { assignInlineVars } from "../inline-vars";
 import type { BuildingDef, BuildingDefs } from "../types";
+import type { EditorDraft, RequirementDraft } from "../utils/editor";
 import {
 	buildDraftEvaluation,
 	createEditorDraft,
 	formatBuildingDraft,
 	requirementOperators,
 } from "../utils/editor";
-import type { EditorDraft, RequirementDraft } from "../utils/editor";
 import * as styles from "./BuildingEditor.css";
 
 type BuildingEditorProps = {

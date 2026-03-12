@@ -107,3 +107,5 @@ export type HoveredCell =
 			c: number;
 			type: null;
 	  };
+
+export type { DraftEvaluation, EditorDraft, RequirementDraft } from "./utils/editor";

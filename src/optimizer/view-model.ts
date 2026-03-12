@@ -1,5 +1,11 @@
 import { resolveBuildingAppearance } from "./config";
-import type { BuildingDefs, ResourceSummary, Stats } from "./types";
+import type {
+	BuildingCount,
+	BuildingDefs,
+	OptimizerResult,
+	ResourceSummary,
+	Stats,
+} from "./types";
 
 export function getFootprint(defs: BuildingDefs, type: string) {
 	const def = defs[type];
@@ -24,6 +30,40 @@ export function makeMarkMap(defs: BuildingDefs): Record<string, string> {
 		map[k] = resolveBuildingAppearance(defs, k).mark;
 	}
 	return map;
+}
+
+export function buildCountsView(
+	result: OptimizerResult | null,
+	defs: BuildingDefs | null,
+	scope: "placed" | "enabled",
+	sortBy: "count" | "type",
+): BuildingCount[] {
+	if (!result) return [];
+	if (scope === "placed" || !defs) {
+		return [...result.counts].sort((left, right) => {
+			if (sortBy === "type") return left.type.localeCompare(right.type);
+			if (right.count === left.count)
+				return left.type.localeCompare(right.type);
+			return right.count - left.count;
+		});
+	}
+	const countMap = new Map(result.counts.map((entry) => [entry.type, entry]));
+	const items: BuildingCount[] = Object.keys(defs).map((type) => {
+		const current = countMap.get(type);
+		return current ?? { type, count: 0, active: 0 };
+	});
+	return items.sort((left, right) => {
+		if (sortBy === "type") return left.type.localeCompare(right.type);
+		if (right.count === left.count) return left.type.localeCompare(right.type);
+		return right.count - left.count;
+	});
+}
+
+export function formatTimestamp(value?: string) {
+	if (!value) return "—";
+	const date = new Date(value);
+	if (Number.isNaN(date.getTime())) return value;
+	return date.toLocaleTimeString();
 }
 
 export function getAllRes(s: Stats): ResourceSummary[] {

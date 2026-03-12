@@ -1,0 +1,8 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(wc -l /c/Users/Arnau/Documents/projects/urbek-planner-v3/src/optimizer/*.tsx /c/Users/Arnau/Documents/projects/urbek-planner-v3/src/optimizer/*.ts)",
+      "Bash(npx tsc:*)"
+    ]
+  }
+}

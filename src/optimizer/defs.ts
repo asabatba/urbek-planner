@@ -102,13 +102,6 @@ const DEFAULT_DEFS: BuildingDefs = {
 			},
 			{
 				type: "count",
-				target: "modern_grain_silo",
-				radius: 6,
-				operator: "=",
-				value: 0,
-			},
-			{
-				type: "count",
 				target: "farm_house",
 				radius: 6,
 				operator: ">=",

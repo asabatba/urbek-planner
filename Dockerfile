@@ -4,6 +4,7 @@ WORKDIR /app
 
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY tsconfig.json vite.config.ts index.html ./
+COPY public ./public
 COPY src ./src
 
 RUN corepack enable && pnpm install --frozen-lockfile

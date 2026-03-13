@@ -1,0 +1,9 @@
+{
+  "name": "Urbek Layout Optimizer",
+  "short_name": "Urbek Optimizer",
+  "description": "Plan and optimize Urbek city layouts with a browser-based grid editor and deterministic optimization runs.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#020617",
+  "theme_color": "#0f172a"
+}

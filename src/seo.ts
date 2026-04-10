@@ -1,9 +1,11 @@
-const SEO = {
+export const SEO = {
 	title: "Urbek Layout Optimizer",
 	description:
-		"Plan and optimize Urbek city layouts with a browser-based grid editor, building rules, and deterministic optimization runs.",
+		"Plan and optimize Urbek city layouts with a browser-based grid editor and deterministic optimization runs.",
 	siteName: "Urbek Layout Optimizer",
 	siteUrl: "https://urbek.arsaba.dev/",
+	themeColor: "#0f172a",
+	backgroundColor: "#020617",
 	keywords: [
 		"Urbek",
 		"Urbek optimizer",
@@ -46,7 +48,9 @@ function upsertLink(
 }
 
 function upsertJsonLd(id: string, payload: Record<string, unknown>) {
-	let element = document.head.querySelector(`#${id}`);
+	let element = document.head.querySelector(
+		`#${id}`,
+	) as HTMLScriptElement | null;
 	if (!(element instanceof HTMLScriptElement)) {
 		element = document.createElement("script");
 		element.id = id;
@@ -66,6 +70,11 @@ export function applySeo() {
 		SEO.description,
 	);
 	upsertMeta('meta[name="keywords"]', { name: "keywords" }, SEO.keywords);
+	upsertMeta(
+		'meta[name="theme-color"]',
+		{ name: "theme-color" },
+		SEO.themeColor,
+	);
 	upsertMeta('meta[property="og:type"]', { property: "og:type" }, "website");
 	upsertMeta('meta[property="og:title"]', { property: "og:title" }, SEO.title);
 	upsertMeta(

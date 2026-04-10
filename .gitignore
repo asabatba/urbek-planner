@@ -1,9 +1,10 @@
-
 node_modules
 .vite
 dist
 .codex-tmp
-server.exe
 .pnpm-store
-
+coverage
+*.log
+npm-debug.log*
+pnpm-debug.log*
 docs/

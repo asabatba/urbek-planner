@@ -5,8 +5,7 @@ dist
 .codex-tmp
 .jj
 .pnpm-store
-server.exe
-cmd
-internal
-go.mod
-go.sum
+coverage
+*.log
+npm-debug.log*
+pnpm-debug.log*

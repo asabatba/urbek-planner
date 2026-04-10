@@ -2,6 +2,7 @@
 	"name": "urbek-planner-v3",
 	"private": true,
 	"version": "0.0.0",
+	"description": "Plan and optimize Urbek city layouts with a browser-based grid editor and deterministic optimization runs.",
 	"type": "module",
 	"scripts": {
 		"dev": "vite",
@@ -9,20 +10,24 @@
 		"build": "vite build",
 		"build:client": "vite build",
 		"preview": "vite preview",
+		"typecheck": "tsc --noEmit",
+		"check": "npm run typecheck && npm run test",
 		"test": "npm run test:frontend",
-		"test:frontend": "node --experimental-strip-types ./scripts/run-frontend-tests.mjs"
+		"test:frontend": "node --experimental-strip-types ./scripts/run-frontend-tests.mjs",
+		"format": "biome check --write src"
 	},
 	"dependencies": {
-		"@vanilla-extract/css": "^1.18.0",
-		"react": "^19.2.4",
-		"react-dom": "^19.2.4"
+		"@vanilla-extract/css": "^1.20.1",
+		"react": "^19.2.5",
+		"react-dom": "^19.2.5"
 	},
 	"devDependencies": {
-		"@types/react": "^19.2.2",
-		"@types/react-dom": "^19.2.2",
-		"@vanilla-extract/vite-plugin": "^5.1.4",
-		"@vitejs/plugin-react": "^5.1.4",
-		"typescript": "^5.9.2",
-		"vite": "^7.3.1"
+		"@biomejs/biome": "^2.4.11",
+		"@types/react": "^19.2.14",
+		"@types/react-dom": "^19.2.3",
+		"@vanilla-extract/vite-plugin": "^5.2.2",
+		"@vitejs/plugin-react": "^6.0.1",
+		"typescript": "^6.0.2",
+		"vite": "^8.0.8"
 	}
 }

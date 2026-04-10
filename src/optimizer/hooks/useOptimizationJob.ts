@@ -7,6 +7,8 @@ type ValidationIssue = { message: string };
 type LocalRunState = {
 	jobId: string;
 	status: "queued" | "running" | "completed" | "failed";
+	startedAt?: string;
+	finishedAt?: string;
 	error?: string;
 	result?: OptimizerResult;
 };
@@ -117,12 +119,13 @@ export function useOptimizationJob({
 		const token = ++runTokenRef.current;
 		const jobId = `local-${++jobCounter}`;
 		const startedAt = performance.now();
+		const startedAtIso = new Date().toISOString();
 		const runDefsSnapshot = structuredClone(enabledDefs) as BuildingDefs;
 
 		setRunError(null);
 		setRunStartedAt(startedAt);
 		setElapsed(0);
-		setRunState({ jobId, status: "queued" });
+		setRunState({ jobId, status: "queued", startedAt: startedAtIso });
 
 		const worker = new Worker(
 			new URL("../worker/optimizer.worker.ts", import.meta.url),
@@ -133,7 +136,7 @@ export function useOptimizationJob({
 		// Transition to "running" on next tick so the UI can reflect queued first
 		setTimeout(() => {
 			if (runTokenRef.current === token) {
-				setRunState({ jobId, status: "running" });
+				setRunState({ jobId, status: "running", startedAt: startedAtIso });
 			}
 		}, 0);
 
@@ -146,7 +149,13 @@ export function useOptimizationJob({
 			const data = event.data;
 			if (data.type === "result") {
 				const result = data.result as OptimizerResult;
-				setRunState({ jobId, status: "completed", result });
+				setRunState({
+					jobId,
+					status: "completed",
+					startedAt: startedAtIso,
+					finishedAt: new Date().toISOString(),
+					result,
+				});
 				setDisplayedResult(result);
 				setDisplayedDefs(runDefsSnapshot);
 				setLastSuccessfulDefsSig(serializeDefs(runDefsSnapshot));
@@ -154,7 +163,13 @@ export function useOptimizationJob({
 				setElapsed(performance.now() - startedAt);
 				setRunError(null);
 			} else {
-				setRunState({ jobId, status: "failed", error: data.error });
+				setRunState({
+					jobId,
+					status: "failed",
+					startedAt: startedAtIso,
+					finishedAt: new Date().toISOString(),
+					error: data.error,
+				});
 				setRunError(data.error || "Optimization failed.");
 			}
 			setRunStartedAt(null);
@@ -165,7 +180,13 @@ export function useOptimizationJob({
 		worker.onerror = (event) => {
 			if (runTokenRef.current !== token) return;
 			const message = event.message || "Worker error";
-			setRunState({ jobId, status: "failed", error: message });
+			setRunState({
+				jobId,
+				status: "failed",
+				startedAt: startedAtIso,
+				finishedAt: new Date().toISOString(),
+				error: message,
+			});
 			setRunError(message);
 			setRunStartedAt(null);
 			worker.terminate();
